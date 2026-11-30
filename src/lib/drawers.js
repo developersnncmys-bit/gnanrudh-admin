@@ -798,11 +798,15 @@ export function customerDrawer(id) {
 
 /* ---------- ARTICLE ---------- */
 export function articleDrawer(id) {
-  const j = journal.find((x) => x.id === id) || { id: 'new', title: '', type: 'Weave guide', status: 'Draft', slug: '', seoTitle: '', seoDesc: '', body: '', cover: '', date: iso(addDays(TODAY, 7)) };
+  // Categories mirror the storefront's BLOG_CATEGORIES in frontend/lib/blog.ts
+  // — change both together so the storefront's "Browse by category" filter
+  // keeps matching what the admin writes.
+  const JOURNAL_TYPES = ['The House Edit', 'Bridal Diary', 'Weave Stories', 'Draping Guide', 'Care & Keeping'];
+  const j = journal.find((x) => x.id === id) || { id: 'new', title: '', type: JOURNAL_TYPES[0], status: 'Draft', slug: '', seoTitle: '', seoDesc: '', body: '', cover: '', date: iso(addDays(TODAY, 7)) };
   openDrawer(`<div class="d-head"><div class="grow"><h2 class="d-title" id="dTitle">${esc(j.title || 'New article')}</h2><div style="margin-top:6px">${pill(j.status, j.status === 'Published' ? 'ok' : j.status === 'Scheduled' ? 'info' : 'warn', true)}</div></div><button type="button" class="btn btn-ghost btn-icon" data-act="closeDrawer" aria-label="Close">${icon('x', 18)}</button></div>
     <div class="d-body"><div class="form-grid">
       <div class="field span2"><label for="aj-title">Title</label><input class="ctl" id="aj-title" value="${esc(j.title)}" required></div>
-      <div class="field"><label for="aj-type">Type</label><select class="ctl" id="aj-type">${['Draping guide', 'Weave guide', 'Zari care', 'Lookbook'].map((t) => `<option${t === j.type ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div class="field"><label for="aj-type">Type</label><select class="ctl" id="aj-type">${JOURNAL_TYPES.map((t) => `<option${t === j.type ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
       <div class="field"><span class="lbl">Cover image</span><span style="display:flex;gap:10px;align-items:center">${j.cover ? `<img src="${j.cover}" alt="" style="width:64px;height:40px;object-fit:cover;border-radius:4px">` : ''}<label class="btn btn-sec btn-sm" for="aj-cover">${j.cover ? 'Replace' : 'Upload'}</label><input type="file" id="aj-cover" accept="image/*" hidden data-article="${j.id}"></span></div>
       <div class="field span2"><label for="aj-body">Article</label><textarea class="ctl" id="aj-body" style="min-height:220px" placeholder="Write the article.">${esc(j.body || '')}</textarea></div>
     </div>

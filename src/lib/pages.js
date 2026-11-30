@@ -205,7 +205,7 @@ PAGES.products = () => `<div class="page-head"><div><h1 class="h1">Products</h1>
       <button type="button" class="btn btn-pri" data-act="newProduct">${icon('plus')}Add product</button>
     </div></div>
   ${listView('products', {
-    rows: products, noun: 'product', placeholder: 'Name, weave or SKU', minWidth: 1180, open: 'product',
+    rows: products, noun: 'product', placeholder: 'Name, weave or SKU', minWidth: 1180, open: 'product', pageSize: 15,
     text: (p) => `${p.name} ${p.weave} ${p.variants.map((v) => `${v.sku} ${v.colour}`).join(' ')}`,
     // Hidden products are filtered OUT of every tab except the dedicated
     // "Hidden" one. They stay in the DB (so the row the admin uploaded
@@ -577,11 +577,14 @@ PAGES.coupons = () => `<div class="page-head"><div><h1 class="h1">Coupons</h1><p
   </tbody></table></div></section>`;
 
 /* =============== JOURNAL =============== */
-PAGES.journal = () => `<div class="page-head"><div><h1 class="h1">Journal</h1><p class="lede">Draping guides, weave guides, zari care and occasion lookbooks. Each article has its own search title and description.</p></div><button type="button" class="btn btn-pri" data-act="newArticle">${icon('plus')}New article</button></div>
+// Keep this list in sync with JOURNAL_TYPES in drawers.js and
+// BLOG_CATEGORIES in frontend/lib/blog.ts.
+const JOURNAL_TYPES = ['The House Edit', 'Bridal Diary', 'Weave Stories', 'Draping Guide', 'Care & Keeping'];
+PAGES.journal = () => `<div class="page-head"><div><h1 class="h1">Journal</h1><p class="lede">Long-reads bucketed into ${JOURNAL_TYPES.join(', ')}. Each article has its own search title and description.</p></div><button type="button" class="btn btn-pri" data-act="newArticle">${icon('plus')}New article</button></div>
   ${listView('journal', {
     rows: journal, noun: 'article', placeholder: 'Title', minWidth: 820, open: 'article', text: (j) => j.title,
     tabs: [{ id: 'all', label: 'All', filter: null }, { id: 'pub', label: 'Published', filter: (j) => j.status === 'Published' }, { id: 'draft', label: 'Drafts and scheduled', filter: (j) => j.status !== 'Published' }],
-    filters: [{ id: 'type', label: 'All types', options: ['Draping guide', 'Weave guide', 'Zari care', 'Lookbook'], test: (j, v) => j.type === v }],
+    filters: [{ id: 'type', label: 'All types', options: JOURNAL_TYPES, test: (j, v) => j.type === v }],
     sort: { key: 'date', dir: 'desc' },
     columns: [
       { key: 'title', label: 'Article', sort: true, render: (j) => `<b>${esc(j.title)}</b><span class="sub">/journal/${esc(j.slug)}</span>` },

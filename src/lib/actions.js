@@ -1798,9 +1798,16 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       if (!title) { e.textContent = 'Give the article a title.'; e.hidden = false; return; }
       // CONT-01: the backend blocks Publish without body/cover/SEO. Mirror here so the
       // user sees the gate inline rather than as a 400 after the round-trip.
+      // Cover lives on `j.cover` for existing articles (set directly by the
+      // upload handler in App.jsx) and on the transient `articleDrawer.cover`
+      // slot for a brand-new article that isn't in the `journal` array yet.
+      // Validating only one source produced a false "upload a cover image"
+      // when re-publishing an article that already had one.
+      const existing = journal.find((x) => x.id === el.dataset.id);
+      const effectiveCover = (existing && existing.cover) || articleDrawer.cover;
       if (mode === 'Published') {
         if ((val('aj-body') || '').length < 80) { e.textContent = 'Write at least 80 characters of body before publishing.'; e.hidden = false; return; }
-        if (!articleDrawer.cover) { e.textContent = 'Upload a cover image before publishing.'; e.hidden = false; return; }
+        if (!effectiveCover) { e.textContent = 'Upload a cover image before publishing.'; e.hidden = false; return; }
         if ((val('aj-seod') || '').length < 20) { e.textContent = 'Write at least 20 characters of SEO description before publishing.'; e.hidden = false; return; }
       }
       if (mode === 'Scheduled' && !(val('aj-date') > iso(TODAY))) { e.textContent = 'Pick a future publish date to schedule.'; e.hidden = false; return; }
