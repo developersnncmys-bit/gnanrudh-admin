@@ -815,7 +815,7 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         }
 
         .mini-mrp {
-          font-size: 10px;
+          font-size: 13px;
           font-weight: bold;
           white-space: nowrap;
         }
