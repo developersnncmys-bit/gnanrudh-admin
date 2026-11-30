@@ -926,7 +926,7 @@ BC_VIEW.labels = () => {
       : `Nothing waiting to be labelled${scopeLabel}. Receive stock to queue new labels.`}
   </p>
     ${listView('labels', {
-      rows, noun: 'colour', placeholder: 'Product, colour or SKU', minWidth: 1100,
+      rows, noun: 'colour', placeholder: 'Product, colour or SKU', minWidth: 1100, pageSize: 15,
       text: (r) => `${r.p.name} ${r.v.colour} ${r.v.sku}`,
       tabs: [
         { id: 'new', label: 'Labels to print', filter: (r) => r.unprinted > 0, hot: true, note: 'Pieces received but not yet labelled. Label them before they go on the shelf, or the packing bench can’t scan them.' },
