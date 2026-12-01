@@ -277,11 +277,38 @@ export function newOrderDrawer(mode) {
     .map((c) => `<option value="${esc(c.id)}"${c.id === d.cid ? ' selected' : ''}>${esc(c.name)} — ${esc(c.phone || c.email || c.city || c.id)}</option>`)
     .join('');
 
-  const prodOpts = (pid) => products
-    .filter((p) => p.status !== 'Hidden')
+  // Options for the per-row Product select. Honors the row-local filters
+  // `cat` (category id) and `q` (text search against name / weave / sku)
+  // so a till with a 500-product catalogue doesn't dump everything into
+  // one dropdown. Both filters are optional — empty means "no filter".
+  // The currently-picked product (if any) is always included so typing in
+  // the search box can't visually drop the line's existing selection.
+  const prodOpts = (pid, cat = '', q = '') => {
+    const needle = String(q || '').trim().toLowerCase();
+    const matching = products
+      .filter((p) => p.status !== 'Hidden')
+      .filter((p) => !cat || p.cat === cat)
+      .filter((p) => {
+        if (!needle) return true;
+        if (p.name?.toLowerCase().includes(needle)) return true;
+        if (p.weave?.toLowerCase().includes(needle)) return true;
+        return (p.variants || []).some((v) => v.sku?.toLowerCase().includes(needle));
+      });
+    if (pid && PROD[pid] && !matching.some((p) => p.id === pid)) matching.unshift(PROD[pid]);
+    return matching
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((p) => `<option value="${esc(p.id)}"${p.id === pid ? ' selected' : ''}>${esc(p.name)} — ${esc(CAT[p.cat]?.name || '')}</option>`)
+      .join('');
+  };
+
+  // Category options for the per-row filter. Sorted by name; empty value
+  // means "all categories". Only categories flagged visible — same list the
+  // storefront nav uses.
+  const catFilterOpts = (sel) => categories
     .slice()
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((p) => `<option value="${esc(p.id)}"${p.id === pid ? ' selected' : ''}>${esc(p.name)} — ${esc(CAT[p.cat]?.name || '')}</option>`)
+    .map((c) => `<option value="${esc(c.id)}"${c.id === sel ? ' selected' : ''}>${esc(c.name)}</option>`)
     .join('');
 
   const variantOpts = (pid, vid) => {
@@ -292,8 +319,19 @@ export function newOrderDrawer(mode) {
   const itemRow = (it, i) => {
     const p = PROD[it.pid];
     const lineTotal = (Number(it.price) || 0) * (Number(it.qty) || 1);
+    const filterCat = it._cat || '';
+    const filterQ = it._q || '';
     return `<tr>
-      <td><select class="ctl" data-no-pid data-i="${i}">${!it.pid ? '<option value="">— Choose product —</option>' : ''}${prodOpts(it.pid)}</select></td>
+      <td style="min-width:260px">
+        <div style="display:flex;gap:4px;margin-bottom:4px">
+          <select class="ctl" data-no-cat data-i="${i}" style="flex:1;min-width:0" aria-label="Filter by category">
+            <option value="">All categories</option>
+            ${catFilterOpts(filterCat)}
+          </select>
+          <input class="ctl" data-no-q data-i="${i}" placeholder="Search" value="${esc(filterQ)}" style="flex:1;min-width:0" aria-label="Search products">
+        </div>
+        <select class="ctl" data-no-pid data-i="${i}">${!it.pid ? '<option value="">— Choose product —</option>' : ''}${prodOpts(it.pid, filterCat, filterQ)}</select>
+      </td>
       <td><select class="ctl" data-no-vid data-i="${i}"${p ? '' : ' disabled'}>${variantOpts(it.pid, it.vid)}</select></td>
       <td><input class="ctl" type="number" min="1" step="1" style="width:72px" value="${esc(it.qty)}" data-no-qty data-i="${i}"></td>
       <td><input class="ctl" type="number" min="0" step="1" style="width:120px" value="${esc(it.price)}" data-no-price data-i="${i}"></td>
@@ -413,6 +451,41 @@ export function newOrderDrawer(mode) {
       d.items[i].vid = p?.variants[0]?.id || '';
       d.items[i].price = p?.price ?? d.items[i].price ?? 0;
       newOrderDrawer('__redraw');
+    };
+  });
+
+  // Per-row Category filter — refresh the Product select options in place
+  // (don't redraw the whole drawer, that would reset the search focus and
+  // close any open comboboxes). Clears the row's product selection if the
+  // currently-picked product doesn't belong to the new category, so the
+  // dropdown shows "— Choose product —" instead of a ghost selection.
+  const refreshProdSelect = (i) => {
+    const row = d.items[i];
+    const sel = root.querySelector(`select[data-no-pid][data-i="${i}"]`);
+    if (!sel) return;
+    sel.innerHTML = `${!row.pid ? '<option value="">— Choose product —</option>' : ''}${prodOpts(row.pid, row._cat || '', row._q || '')}`;
+  };
+  root.querySelectorAll('[data-no-cat]').forEach((el) => {
+    el.onchange = () => {
+      const i = Number(el.dataset.i);
+      d.items[i]._cat = el.value;
+      // If the currently-picked product no longer matches the category, drop it.
+      const cur = PROD[d.items[i].pid];
+      if (cur && d.items[i]._cat && cur.cat !== d.items[i]._cat) {
+        d.items[i].pid = '';
+        d.items[i].vid = '';
+      }
+      refreshProdSelect(i);
+      // Variant select depends on pid — if we cleared pid above, the whole
+      // row needs a redraw so the variant select disables.
+      if (!d.items[i].pid) newOrderDrawer('__redraw');
+    };
+  });
+  root.querySelectorAll('[data-no-q]').forEach((el) => {
+    el.oninput = () => {
+      const i = Number(el.dataset.i);
+      d.items[i]._q = el.value;
+      refreshProdSelect(i);
     };
   });
   root.querySelectorAll('[data-no-vid]').forEach((el) => {
