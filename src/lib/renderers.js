@@ -85,7 +85,11 @@ const niceMax = (v) => { const m = Math.pow(10, Math.floor(Math.log10(v || 1)));
 export function areaChart(series, labels, { h = 230, fmt = inrS, colors = ['#05380d', '#E0AE6D', '#7d7985'], names = [] } = {}) {
   const w = 760, pl = 58, pr = 10, pt = 12, pb = 26;
   const totals = labels.map((_, i) => series.reduce((a, s) => a + s[i], 0));
-  const max = niceMax(Math.max(...totals) * 1.05);
+  // niceMax(0) returns 0 → `y(v)` would compute `v / 0 = NaN`, poisoning every
+  // SVG coordinate (lines, text ticks, path d="…NaN…") and throwing the
+  // "Expected length, NaN" errors in the console on a fresh / quiet store.
+  // Floor at 1 so an all-zero series renders as a flat baseline chart instead.
+  const max = Math.max(niceMax(Math.max(...totals) * 1.05), 1);
   const x = (i) => pl + (i * (w - pl - pr)) / (labels.length - 1);
   const y = (v) => pt + (1 - v / max) * (h - pt - pb);
   let acc = labels.map(() => 0);
