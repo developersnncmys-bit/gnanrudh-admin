@@ -149,6 +149,8 @@ export function docInvoice(o, credit = false) {
         <div class="inv-brand-line">Timeless elegance for every occasion</div>
         <div class="inv-seller">
           ${esc(S.store.address || `Bengaluru, ${STORE_STATE}`).replace(/\n/g, '<br>')}
+          ${S.store.phone ? `<br><span>Phone</span> <strong>${esc(S.store.phone)}</strong>` : ''}
+          ${S.store.email ? `<br><span>Email</span> <strong>${esc(S.store.email)}</strong>` : ''}
           <br><span>GSTIN</span> <strong>${esc(S.gst.gstin || '—')}</strong>
           <span>&nbsp;State code</span> <strong>${esc(stateCode(S.gst.gstin))}</strong>
         </div>
@@ -172,14 +174,42 @@ export function docInvoice(o, credit = false) {
         <div><span class="inv-label">Place of supply</span><strong>${esc(placeOfSupply)}</strong></div>
       </section>
 
-      <section class="inv-parties">
+      ${(() => {
+        // GST-06: compose the shipping address from the richest source
+        // available. Orders placed after the ShipSchema expansion carry
+        // the full snapshot on `o.ship` itself; older storefront orders
+        // only have `o.ship.pin` → look up the matching entry from the
+        // customer's address book by pincode; if that still turns up
+        // nothing, fall back to the legacy top-level customer fields.
+        const addrFromBook = (Array.isArray(c.addressBook) ? c.addressBook : [])
+          .find((a) => String(a.pin || '') === String(o.ship?.pin || '')) || null;
+        const src = {
+          name:    o.ship?.name    || addrFromBook?.name    || o.billingName || c.name || '',
+          phone:   o.ship?.phone   || addrFromBook?.phone   || c.phone       || '',
+          line1:   o.ship?.line1   || addrFromBook?.line1   || '',
+          line2:   o.ship?.line2   || addrFromBook?.line2   || '',
+          city:    o.ship?.city    || addrFromBook?.city    || c.city        || '',
+          state:   o.ship?.state   || addrFromBook?.state   || c.state       || '',
+          country: o.ship?.country || addrFromBook?.country || 'India',
+          pin:     o.ship?.pin     || addrFromBook?.pin     || '',
+        };
+        // Render the address block as the lines the customer actually
+        // typed, blank lines dropped so a missing line2 doesn't leave a
+        // gap. Final line is "City, State PIN" with each segment only
+        // joined when non-empty so partial data doesn't render as ", ,".
+        const cityStatePin = [[src.city, src.state].filter(Boolean).join(', '), src.pin].filter(Boolean).join(' ');
+        const addrLines = [src.line1, src.line2, cityStatePin].filter((l) => String(l || '').trim());
+        const addrHtml = addrLines.length
+          ? addrLines.map((l) => `<p>${esc(l)}</p>`).join('')
+          : '<p class="faint">Address on file is empty — update the customer record.</p>';
+        return `<section class="inv-parties">
         <div class="inv-card">
           <h3>Billed to</h3>
-          <p class="inv-name">${esc(o.billingName || c.name)}</p>
+          <p class="inv-name">${esc(o.billingName || src.name || c.name)}</p>
           ${o.billingAddress
             ? `<p>${esc(o.billingAddress).replace(/\n/g, '<br>')}</p>`
-            : `<p>${esc(c.city)}, ${esc(c.state)} ${esc(o.ship.pin || '')}</p>`}
-          <p>${esc(c.phone)}</p>
+            : addrHtml}
+          ${src.phone ? `<p>${esc(src.phone)}</p>` : ''}
           ${o.billingGstin
             ? `<p style="margin-top:6px"><span class="inv-label">GSTIN</span> <strong>${esc(o.billingGstin)}</strong></p>`
             : ''}
@@ -188,8 +218,9 @@ export function docInvoice(o, credit = false) {
           <h3>${inStore ? 'Collected at' : 'Shipped to'}</h3>
           ${inStore
             ? `<p class="inv-name">${esc(S.store.name)}</p><p>${esc(S.store.address || `Bengaluru, ${STORE_STATE}`).replace(/\n/g, '<br>')}</p>`
-            : `<p class="inv-name">${esc(c.name)}</p><p>${esc(c.city)}, ${esc(c.state)} ${esc(o.ship.pin || '')}</p><p>${esc(c.phone)}</p>`}
-        </div>
+            : `<p class="inv-name">${esc(src.name || c.name)}</p>${addrHtml}${src.phone ? `<p>${esc(src.phone)}</p>` : ''}`}
+        </div>`;
+      })()}
         <div class="inv-card inv-supply">
           <h3>Supply details</h3>
           <dl>

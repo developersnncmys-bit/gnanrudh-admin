@@ -330,6 +330,7 @@ export const api = {
     remove: (id) => del(`/products/${id}`),
     bulkStatus: (ids, status) => patch('/products/bulk', { ids, status }),
     bulkCreate: (rows) => post('/products/bulk', { rows }),
+    bulkRemove: (ids) => post('/products/bulk-delete', { ids }),
   },
   customers: {
     list: () => list('/customers'),

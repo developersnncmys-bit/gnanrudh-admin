@@ -17,6 +17,7 @@ import {
   areaChart, hbars, listView, LV, lvSelected,
 } from './renderers.js';
 import { ROLE_LABELS } from './permissions.js';
+import { getDraftO } from './drawers.js';
 
 /* Page state kept on module (equivalent to closures in the original) */
 let dashRange = 7;
@@ -25,6 +26,25 @@ export const setDashRange = (v) => { dashRange = v; };
 let setTab = 'store';
 export const setSetTab = (v) => { setTab = v; };
 export const getSetTab = () => setTab;
+
+// Reports page state — which sub-report is open and the active date range.
+// 0 on range means "all time". Kept on module so switching away and back
+// preserves the admin's last selection (same convention dashRange uses).
+let reportsTab = 'payments';
+export const setReportsTab = (v) => { reportsTab = v; };
+export const getReportsTab = () => reportsTab;
+
+let reportsRange = 30;
+export const setReportsRange = (v) => { reportsRange = v; };
+export const getReportsRange = () => reportsRange;
+
+// Per-table page index. Keyed by a logical table id ('payments',
+// 'orders-website', 'orders-store', 'inventory') so each sub-tab
+// remembers where the admin was when they switch tabs. Clamped inside
+// the renderer if the filtered row count shrinks below the current page.
+const reportsPage = new Map();
+export const getReportsPage = (key) => reportsPage.get(key) || 0;
+export const setReportsPage = (key, p) => { reportsPage.set(key, p); };
 
 export const PAGES = {};
 
@@ -213,7 +233,10 @@ PAGES.products = () => `<div class="page-head"><div><h1 class="h1">Products</h1>
     // Hidden tab is parked at the end so staff only reach it when they
     // explicitly want to review / un-hide / delete archived products.
     tabs: [
-      { id: 'all', label: 'All', filter: (p) => p.status !== 'Hidden' },
+      // `extra` is evaluated against this tab's filtered rows (everything
+      // except Hidden) so the badge reads as "live catalogue stock" rather
+      // than including archived products that aren't sellable.
+      { id: 'all', label: 'All', filter: (p) => p.status !== 'Hidden', extra: (rows) => `${nf.format(rows.reduce((a, p) => a + stockOf(p), 0))} in stock` },
       ...categories.map((c) => ({ id: c.id, label: c.name, filter: (p) => p.cat === c.id && p.status !== 'Hidden' })),
       { id: 'draft', label: 'Drafts', filter: (p) => p.status === 'Draft' },
       { id: 'oos', label: 'Colour out of stock', filter: (p) => p.status !== 'Hidden' && p.variants.some((v) => piecesOf(v.id, 'In stock').length === 0), hot: true },
@@ -249,7 +272,13 @@ PAGES.products = () => `<div class="page-head"><div><h1 class="h1">Products</h1>
         { id: 'blouse', label: 'Blouse piece', options: [['y', 'Included'], ['n', 'Not included']], test: (p, v) => (v === 'y') === p.blousePiece },
       ];
     })(),
-    bulk: [['bulkStatus', 'Change status'], ['bulkFeature', 'Feature on homepage'], ['exportSelected', 'Export CSV']],
+    bulk: [['bulkStatus', 'Change status'], ['bulkFeature', 'Feature on homepage'], ['exportSelected', 'Export CSV'], ['bulkDelete', 'Delete', 'btn-bad']],
+    // Appended next to the "Showing 1–15 of 143 products" count — recounts
+    // against the currently filtered rows (tab + search + dropdown filters)
+    // so staff can see how much live inventory a given slice represents
+    // without opening the Inventory page. `stockOf` reads from the live
+    // Piece collection so this matches the Inventory numbers exactly.
+    summaryExtra: (rows) => ` · ${nf.format(rows.reduce((a, p) => a + stockOf(p), 0))} in stock`,
     // Freshest first. `created` is YYYY-MM-DD (day precision), so two
     // products added on the same day would tie and fall back to array
     // order; tacking on the numeric suffix of the P-id breaks the tie
@@ -751,6 +780,170 @@ PAGES.insights = () => {
     <section class="panel"><div class="panel-body"><p class="note n-neutral" style="margin:0">Connect an analytics provider on <a class="link" href="/settings#analytics">Settings → Analytics</a> to populate product insights. Views, carts, price acceptance, shopper behaviour and demand signals will fill in once real events are flowing.</p></div></section>`;
 };
 
+/* =============== REPORTS =============== */
+// Reports bundles the numbers an accountant / owner asks for week to week:
+// payments received, orders split by channel (website vs store), and a
+// current inventory snapshot. Everything is computed from data that's
+// already in the admin's bootstrap (orders / products / pieces) so no new
+// backend route is needed. Each sub-tab exposes an "Export CSV" button
+// that writes the same rows shown on screen for downstream spreadsheets.
+//
+// Storefront orders carry `source === 'Storefront'` (set in
+// customerPayment.js). Everything else — Walk-in / Phone / WhatsApp /
+// Instagram / Manual entry — is treated as a store order. Legacy orders
+// without a source fall into the store bucket so they're still counted
+// somewhere, with a leading note on the tab.
+const STORE_SOURCES_NOTE = 'Walk-in, Phone, WhatsApp, Instagram and Manual entries. Legacy orders without a source are counted here.';
+export const isWebsiteOrder = (o) => String(o.source || '').toLowerCase() === 'storefront';
+export const isStoreOrder = (o) => !isWebsiteOrder(o);
+
+PAGES.reports = () => {
+  const inRange = (o) => reportsRange === 0 || inDays(o, 0, reportsRange);
+  const periodLabel = reportsRange === 0 ? 'all time' : reportsRange === 1 ? 'today' : `last ${reportsRange} days`;
+  const inPeriod = orders.filter(inRange);
+
+  const RANGE_OPTIONS = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [90, '90 days'], [0, 'All time']];
+  const rangeSeg = `<div class="seg" role="group" aria-label="Period">${RANGE_OPTIONS.map(([v, l]) => `<button type="button" data-act="reportsRange" data-v="${v}" aria-pressed="${reportsRange === v}">${esc(l)}</button>`).join('')}</div>`;
+
+  // Counts in the tab chips reflect the current period so switching
+  // between Today / 30 days / All time shows at a glance where activity
+  // sits before the admin even opens a tab.
+  const tabCounts = {
+    payments: inPeriod.filter(paid).length,
+    website: inPeriod.filter(isWebsiteOrder).length,
+    store: inPeriod.filter(isStoreOrder).length,
+    inventory: inventoryRows().length,
+  };
+  const TABS = [
+    ['payments', 'Payments'],
+    ['website', 'Website orders'],
+    ['store', 'Store orders'],
+    ['inventory', 'Inventory'],
+  ];
+  const tabs = `<div class="tabs" role="tablist">${TABS.map(([id, l]) => `<button type="button" role="tab" class="tab" aria-selected="${reportsTab === id}" data-act="reportsTab" data-v="${id}">${esc(l)}<span class="n">${nf.format(tabCounts[id])}</span></button>`).join('')}</div>`;
+
+  const kpi = (label, val, foot = '') => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-val">${val}</div><div class="kpi-foot">${foot}</div></div>`;
+  const exportBtn = (what, label = 'Export CSV') => `<button type="button" class="btn btn-sec btn-sm" data-act="exportReport" data-what="${esc(what)}">${icon('dl')}${esc(label)}</button>`;
+  const emptyRow = (cols) => `<tr><td colspan="${cols}" class="empty"><strong>Nothing in this period</strong>Try a wider range from the toggle above.</td></tr>`;
+
+  // Shared paginator used by every table on this page. Ten rows per page
+  // keeps each view compact and scannable. The CSV export button sits
+  // beside the Prev/Next pager so the admin can still grab the full set
+  // in one click regardless of the current page.
+  const PAGE_SIZE = 10;
+  const paginate = (allRows, key) => {
+    const total = allRows.length;
+    const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    let page = getReportsPage(key);
+    if (page >= pageCount) page = pageCount - 1;
+    if (page < 0) page = 0;
+    const start = page * PAGE_SIZE;
+    const pageRows = allRows.slice(start, start + PAGE_SIZE);
+    const summary = total === 0
+      ? 'No rows'
+      : `Showing ${nf.format(start + 1)}–${nf.format(start + pageRows.length)} of ${nf.format(total)}`;
+    const pager = `<div class="tfoot"><span>${summary}</span>${pageCount > 1 ? `<span class="pager" style="display:inline-flex;gap:6px;align-items:center;margin-left:auto">
+        <button type="button" class="btn btn-sec btn-sm" data-act="reportsPage" data-tab="${esc(key)}" data-v="${page - 1}" ${page === 0 ? 'disabled aria-disabled="true"' : ''}>Prev</button>
+        <span class="sub" style="padding:0 6px">Page ${nf.format(page + 1)} of ${nf.format(pageCount)}</span>
+        <button type="button" class="btn btn-sec btn-sm" data-act="reportsPage" data-tab="${esc(key)}" data-v="${page + 1}" ${page >= pageCount - 1 ? 'disabled aria-disabled="true"' : ''}>Next</button>
+      </span>` : ''}</div>`;
+    return { pageRows, pager };
+  };
+
+  // ── Payments ────────────────────────────────────────────────────────
+  const paymentsBody = () => {
+    const paidOrders = inPeriod.filter(paid).sort((a, b) => new Date(b.placed) - new Date(a.placed));
+    const total = paidOrders.reduce((a, o) => a + (o.total || 0), 0);
+    const byMethod = {};
+    paidOrders.forEach((o) => {
+      const m = o.payment?.method || 'Unknown';
+      byMethod[m] = (byMethod[m] || 0) + (o.total || 0);
+    });
+    const refunded = inPeriod.filter((o) => o.payment?.status === 'Refunded');
+    const refundedAmt = refunded.reduce((a, o) => a + (o.total || 0), 0);
+    const codPending = inPeriod.filter(codToCollect);
+    const codPendingAmt = codPending.reduce((a, o) => a + (o.total || 0), 0);
+    return `<div class="kpis">
+      ${kpi('Payments received', inrS(total), `<span class="faint">${plural(paidOrders.length, 'paid order')}, ${periodLabel}</span>`)}
+      ${kpi('Average order value', inrS(paidOrders.length ? total / paidOrders.length : 0), '<span class="faint">paid orders only</span>')}
+      ${kpi('COD still with courier', inrS(codPendingAmt), `<span class="faint">${plural(codPending.length, 'order')} awaiting collection</span>`)}
+      ${kpi('Refunds', inrS(refundedAmt), `<span class="faint">${plural(refunded.length, 'refund')} issued</span>`)}
+    </div>
+    <section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">Payments by method</h2><p>Where the money came in, ${esc(periodLabel)}.</p></div>${exportBtn('payments-by-method')}</div><div class="panel-body">${Object.keys(byMethod).length ? hbars(Object.entries(byMethod).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value), { fmt: inrS }) : '<p class="empty"><strong>No payments in this period</strong></p>'}</div></section>
+    ${(() => {
+      const pg = paginate(paidOrders, 'payments');
+      return `<section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">Every payment, ${esc(periodLabel)}</h2></div>${exportBtn('payments')}</div>
+      <div class="scroll" style="margin-top:12px"><table class="t" style="min-width:900px"><thead><tr><th><span>Date</span></th><th><span>Order</span></th><th><span>Customer</span></th><th><span>Method</span></th><th><span>Status</span></th><th class="r"><span>Amount</span></th></tr></thead><tbody>
+      ${pg.pageRows.length ? pg.pageRows.map((o) => { const c = CUST[o.cid] || { name: 'Guest' }; return `<tr class="click" data-open="order:${o.id}"><td>${esc(dtF.format(new Date(o.placed)))}</td><td><b>${esc(o.id)}</b></td><td>${esc(c.name)}</td><td>${esc(o.payment?.method || '—')}</td><td>${pill(o.payment?.status || '—', PAY_TONE[o.payment?.status])}</td><td class="r strong">${inr(o.total)}</td></tr>`; }).join('') : emptyRow(6)}
+      </tbody></table></div>${pg.pager}</section>`;
+    })()}`;
+  };
+
+  // ── Orders by channel ────────────────────────────────────────────────
+  const ordersBody = (filterFn, title, note) => {
+    const rows = inPeriod.filter(filterFn).sort((a, b) => new Date(b.placed) - new Date(a.placed));
+    const paidRows = rows.filter(paid);
+    const revenue = paidRows.reduce((a, o) => a + (o.total || 0), 0);
+    const units = rows.reduce((a, o) => a + (o.items || []).reduce((s, it) => s + (it.qty || 0), 0), 0);
+    const avg = paidRows.length ? revenue / paidRows.length : 0;
+    const exportKey = filterFn === isWebsiteOrder ? 'orders-website' : 'orders-store';
+    return `<div class="kpis">
+      ${kpi('Orders placed', nf.format(rows.length), `<span class="faint">${periodLabel}</span>`)}
+      ${kpi('Paid orders', nf.format(paidRows.length), `<span class="faint">${inrS(revenue)} received</span>`)}
+      ${kpi('Units sold', nf.format(units), '<span class="faint">across every line item</span>')}
+      ${kpi('Average order', inrS(avg), '<span class="faint">paid orders only</span>')}
+    </div>
+    ${note ? `<p class="note n-info" style="margin:12px 0">${esc(note)}</p>` : ''}
+    ${(() => {
+      const pg = paginate(rows, exportKey);
+      return `<section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">${esc(title)}, ${esc(periodLabel)}</h2></div>${exportBtn(exportKey)}</div>
+      <div class="scroll" style="margin-top:12px"><table class="t" style="min-width:980px"><thead><tr><th><span>Placed</span></th><th><span>Order</span></th><th><span>Customer</span></th><th><span>Source</span></th><th class="r"><span>Items</span></th><th class="r"><span>Total</span></th><th><span>Payment</span></th><th><span>Status</span></th></tr></thead><tbody>
+      ${pg.pageRows.length ? pg.pageRows.map((o) => { const c = CUST[o.cid] || { name: 'Guest' }; const itemsCount = (o.items || []).reduce((s, it) => s + (it.qty || 0), 0); return `<tr class="click" data-open="order:${o.id}"><td>${esc(dtF.format(new Date(o.placed)))}</td><td><b>${esc(o.id)}</b></td><td>${esc(c.name)}</td><td>${esc(o.source || '—')}</td><td class="r">${nf.format(itemsCount)}</td><td class="r strong">${inr(o.total)}</td><td>${pill(o.payment?.status || '—', PAY_TONE[o.payment?.status])}</td><td>${pill(o.status, ORDER_TONE[o.status], true)}</td></tr>`; }).join('') : emptyRow(8)}
+      </tbody></table></div>${pg.pager}</section>`;
+    })()}`;
+  };
+
+  // ── Inventory snapshot ──────────────────────────────────────────────
+  const inventoryBody = () => {
+    const rows = inventoryRows();
+    const totalUnits = rows.reduce((a, r) => a + r.inStock, 0);
+    const totalValue = rows.reduce((a, r) => a + r.value, 0);
+    const lowCount = rows.filter((r) => r.health === 'low').length;
+    const outCount = rows.filter((r) => r.health === 'out').length;
+    const byCat = {};
+    rows.forEach((r) => {
+      const name = CAT[r.p.cat]?.name || 'Uncategorised';
+      if (!byCat[name]) byCat[name] = { units: 0, value: 0 };
+      byCat[name].units += r.inStock;
+      byCat[name].value += r.value;
+    });
+    return `<div class="kpis">
+      ${kpi('Units in stock', nf.format(totalUnits), `<span class="faint">${plural(rows.length, 'variant')} tracked</span>`)}
+      ${kpi('Stock value', inrS(totalValue), '<span class="faint">at current MRP</span>')}
+      ${kpi('Low stock', nf.format(lowCount), `<span class="faint">1 to ${LOW_STOCK} pieces left</span>`)}
+      ${kpi('Sold out', nf.format(outCount), '<span class="faint">live, no pieces</span>')}
+    </div>
+    <p class="note n-info" style="margin:12px 0">Inventory is a live snapshot — the date range above doesn't apply.</p>
+    <section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">Stock value by category</h2></div>${exportBtn('inventory-by-category')}</div><div class="panel-body">${Object.keys(byCat).length ? hbars(Object.entries(byCat).map(([label, data]) => ({ label, value: data.value, sub: `${nf.format(data.units)} units` })).sort((a, b) => b.value - a.value), { fmt: inrS }) : '<p class="empty"><strong>No stock yet</strong></p>'}</div></section>
+    ${(() => {
+      const pg = paginate(rows, 'inventory');
+      return `<section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">Every variant</h2></div>${exportBtn('inventory')}</div>
+      <div class="scroll" style="margin-top:12px"><table class="t" style="min-width:1000px"><thead><tr><th><span>Product</span></th><th><span>Colour / SKU</span></th><th class="r"><span>In stock</span></th><th class="r"><span>Reserved</span></th><th class="r"><span>Sold, 30d</span></th><th class="r"><span>Stock value</span></th><th><span>Status</span></th></tr></thead><tbody>
+      ${pg.pageRows.length ? pg.pageRows.map((r) => `<tr class="click" data-open="product:${r.p.id}"><td>${esc(r.p.name)}<span class="sub">${esc(CAT[r.p.cat]?.name || '—')}</span></td><td>${esc(r.v.colour || '—')}${r.v.size ? `, ${esc(r.v.size)}` : ''}<span class="sub">${esc(r.v.sku || 'No SKU')}</span></td><td class="r strong">${nf.format(r.inStock)}</td><td class="r">${r.reserved ? nf.format(r.reserved) : '<span class="faint">—</span>'}</td><td class="r">${r.sold30 ? nf.format(r.sold30) : '<span class="faint">—</span>'}</td><td class="r">${r.inStock ? inr(r.value) : '<span class="faint">—</span>'}</td><td>${r.health === 'out' ? pill('Sold out', 'bad', true) : r.health === 'low' ? pill(`Low, ${r.inStock} left`, 'warn', true) : pill('In stock', 'ok', true)}</td></tr>`).join('') : emptyRow(7)}
+      </tbody></table></div>${pg.pager}</section>`;
+    })()}`;
+  };
+
+  const body = reportsTab === 'website' ? ordersBody(isWebsiteOrder, 'Website orders', 'Orders placed directly on houseofgnanrudh.com and paid through Razorpay or COD.')
+    : reportsTab === 'store' ? ordersBody(isStoreOrder, 'Store orders', STORE_SOURCES_NOTE)
+    : reportsTab === 'inventory' ? inventoryBody()
+    : paymentsBody();
+
+  return `<div class="page-head"><div><h1 class="h1">Reports</h1><p class="lede">Payments received, orders split by channel, and a live inventory snapshot. Export any view to CSV for your accountant or spreadsheet.</p></div>${rangeSeg}</div>
+    <div class="panel ins-tabs" style="margin-bottom:16px">${tabs}</div>
+    ${body}`;
+};
+
 /* =============== SETTINGS =============== */
 /* =============== BARCODES AND STOCK =============== */
 let bcTab = 'labels';
@@ -849,7 +1042,7 @@ const varRows = () => products.filter((p) => p.status !== 'Hidden').flatMap((p) 
     id: v.id, p, v,
     inStock: ps.filter((u) => u.status === 'In stock').length,
     reserved: ps.filter((u) => ['Reserved', 'Packed'].includes(u.status)).length,
-    sold30: ps.filter((u) => u.status === 'Shipped' && daysFrom(u.at) >= -30).length,
+    sold30: ps.filter((u) => ['Sold', 'Shipped'].includes(u.status) && daysFrom(u.at) >= -30).length,
     // Labels-to-print tracks only pieces still sitting in the warehouse
     // waiting to be labelled — In stock plus Returned (which come back
     // to QC + relabelling). Reserved / Packed pieces are already pulled
@@ -1090,7 +1283,7 @@ const inventoryRows = () => products.filter((p) => p.status !== 'Hidden').flatMa
   const ps = piecesOf(v.id);
   const inStock = ps.filter((u) => u.status === 'In stock').length;
   const reserved = ps.filter((u) => ['Reserved', 'Packed'].includes(u.status)).length;
-  const sold30 = ps.filter((u) => u.status === 'Shipped' && daysFrom(u.at) >= -30).length;
+  const sold30 = ps.filter((u) => ['Sold', 'Shipped'].includes(u.status) && daysFrom(u.at) >= -30).length;
   const value = inStock * (Number(p.price) || 0);
   const health = inStock === 0 ? 'out' : inStock <= LOW_STOCK ? 'low' : 'ok';
   // listView uses `r.id` to build data-open="product:<id>" on the row. The
@@ -1124,7 +1317,7 @@ PAGES.inventory = () => {
       <div class="kpi"><div class="kpi-label">Sold out</div><div class="kpi-val ${outCount ? 't-bad' : ''}">${nf.format(outCount)}</div><div class="kpi-foot"><span class="faint">live on the store but no pieces</span></div></div>
     </div>
     ${listView('inventory', {
-      rows, noun: 'variant', placeholder: 'Product, colour or SKU', minWidth: 1180, open: 'product',
+      rows, noun: 'variant', placeholder: 'Product, colour or SKU', minWidth: 1180, open: 'product', pageSize: 15,
       text: (r) => `${r.p.name} ${r.v.colour} ${r.v.sku || ''}`,
       tabs: [
         { id: 'all', label: 'All', filter: null },
@@ -1237,6 +1430,48 @@ export const packIncludedCodes = (o) => {
   return o.items
     .map((it, i) => (packIncluded(i) ? (pack.got[i] || it.piece || null) : null))
     .filter(Boolean);
+};
+
+/* =============== POINT OF SALE (COUNTER TILL) =============== */
+// In-store checkout. Staff scans each saree's barcode at the till; each
+// scan resolves the piece to its product/variant and appends a line to
+// the shared `draftO`. Pressing Finish sale opens the New Order drawer
+// with those items pre-filled so the staff only has to type the
+// customer's name + phone (and confirm payment method) before saving.
+// On save, saveManualOrder's POS branch marks each scanned piece Sold
+// and records the counter sale as a Delivered Walk-in order.
+PAGES.pos = () => {
+  const d = getDraftO();
+  const hasDraft = d && d.source === 'Walk-in';
+  const items = hasDraft ? d.items : [];
+  const sub = items.reduce((a, it) => a + (Number(it.price) || 0) * (Number(it.qty) || 1), 0);
+  const row = (it, i) => {
+    const p = PROD[it.pid];
+    const v = p?.variants?.find((x) => x.id === it.vid);
+    const name = p?.name || 'Product removed';
+    const colour = v?.colour || '—';
+    const sku = v?.sku || '';
+    const lineTotal = (Number(it.price) || 0) * (Number(it.qty) || 1);
+    return `<tr>
+      <td><b>${esc(name)}</b><span class="sub">${esc(colour)}${sku ? ` · ${esc(sku)}` : ''}${it.piece ? ` · piece ${esc(it.piece)}` : ''}</span></td>
+      <td class="r strong">${inr(lineTotal)}</td>
+      <td class="r" style="padding-right:0"><button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="posRemoveLine" data-i="${i}" aria-label="Remove line ${i + 1}">${icon('x', 14)}</button></td>
+    </tr>`;
+  };
+  const panel = (title, desc, body) => `<section class="panel"><div class="panel-head"><div><h2 class="h2">${esc(title)}</h2>${desc ? `<p>${esc(desc)}</p>` : ''}</div></div><div class="panel-body">${body}</div></section>`;
+  return `<div class="page-head"><div><h1 class="h1">In-store sale</h1><p class="lede">Scan a saree's barcode to add it to the till. Scan more sarees to build a single bill, then press Finish sale to enter the customer and confirm payment.</p></div>
+      <div style="display:flex;gap:8px">${items.length ? `<button type="button" class="btn btn-sec" data-act="posClear">Clear till</button><button type="button" class="btn btn-pri" data-act="posCheckout">${icon('plus')}Finish sale (${nf.format(items.length)})</button>` : ''}</div></div>
+    <div class="grid g-main">
+      <section class="panel">
+        <div class="panel-head"><div><h2 class="h2">Till</h2><p>Each scan adds the exact piece to the bill. Put the saree in the carry bag once scanned — the piece is reserved for this sale and will be marked Sold when you save.</p></div></div>
+        <div class="panel-body">
+          <div class="scan-box"><span class="scan-ico" aria-hidden="true">${icon('barcode', 22)}</span><input class="ctl" id="posScan" data-scan="pos" autocomplete="off" spellcheck="false" placeholder="Scan the saree's barcode" aria-label="POS scan box" autofocus></div>
+          ${items.length ? `<div class="scroll" style="margin-top:14px;border:1px solid var(--line);border-radius:var(--r-md)"><table class="t"><thead><tr><th><span style="padding-left:0">Item</span></th><th class="r"><span>Line total</span></th><th></th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>
+          <dl class="sum" style="margin-top:14px"><dt class="tot">Running total, incl. GST</dt><dd class="tot">${inr(sub)}</dd></dl>` : '<p class="empty" style="padding:28px 0;margin:0"><strong>Till is empty</strong>Scan a saree to start.</p>'}
+        </div>
+      </section>
+      ${panel('How this works', '', '<ol style="margin:0;padding-left:20px;line-height:1.55"><li style="margin-bottom:8px">Scan every saree the customer is buying.</li><li style="margin-bottom:8px">Press <b>Finish sale</b> — the New order drawer opens with the sarees pre-filled.</li><li style="margin-bottom:8px">Type the customer\'s name and phone, pick the payment method (Cash, Card, UPI), then press <b>Create order</b>.</li><li>Pieces are marked Sold and the order lands in Orders as a Delivered Walk-in.</li></ol>')}
+    </div>`;
 };
 
 PAGES.packing = () => {

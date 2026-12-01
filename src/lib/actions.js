@@ -11,12 +11,14 @@ import {
   pieces, PIECE, varRef, refresh, ensureMovementsLoaded,
   team, ensureTeamLoaded, refreshTeam,
   sessions, ensureSessionsLoaded, refreshSessions,
+  inDays, paid,
 } from './data.js';
 import { ORDER_TONE, PAY_TONE, RET_TONE, sw, swv, prodCell, variantOf, seg, LV, lvSelected } from './renderers.js';
 import {
   closeDrawer, orderDrawer, returnDrawer, productDrawer, categoryDrawer, customerDrawer, articleDrawer, pageDrawer, featuredDrawer,
   getDraftP, readProductForm, insightDrawer, cartDrawer, openEntity,
   newOrderDrawer, getDraftO, resetDraftO,
+  startPosDraft, appendPieceToPosDraft,
 } from './drawers.js';
 import { openDoc, docInvoice, docLabel, labelHTML, docPackSlip } from './docs.js';
 import {
@@ -25,6 +27,8 @@ import {
   getLabelCopies, setLabelCopies, labelQueueFor,
   getPack, setPackFb, packStartScan, packCancelLocal, recordShipped, packDone, packReadyToShip,
   packIncludedCodes, scanStats,
+  setReportsTab, setReportsRange, getReportsTab, getReportsRange, isWebsiteOrder, isStoreOrder,
+  setReportsPage,
 } from './pages.js';
 import { bySku, findOrder, findPiece, beep } from './scanner.js';
 import { setInsTab, setInsCat, abCarts, AB } from './insights.js';
@@ -471,7 +475,6 @@ function saveProduct(publish, rerender, { keepOpen = false, silentSuccess = fals
     : (p.compareAt !== null && p.compareAt !== '' && !(p.compareAt > p.price)) ? 'Compare-at price must be greater than price.'
     : (!p.occasions || p.occasions.length === 0) ? 'Pick at least one occasion so the product shows up in filters.'
     : publish && !p.images ? 'Add at least one image before publishing.'
-    : publish && (!p.hsn || p.gst === '') ? 'Enter the HSN code and GST rate before publishing, so invoices are correct.'
     : null;
   if (err) {
     // Surface the validation message both inline AND as a top-right toast.
@@ -500,6 +503,13 @@ function saveProduct(publish, rerender, { keepOpen = false, silentSuccess = fals
   const catRange = CAT[p.cat]?.price;
   if (p.cat === 'acc' && p.price > 3000) warns.push(`Accessory priced at ${inr(p.price)} is above the usual Rs. 3,000 ceiling for this category.`);
   else if (Array.isArray(catRange) && catRange[1] > 0 && (p.price < catRange[0] || p.price > catRange[1])) warns.push(`Price ${inr(p.price)} falls outside the usual ${inr(catRange[0])}–${inr(catRange[1])} range for ${CAT[p.cat]?.name}.`);
+  // HSN + GST are now optional on save (used to block publish). Downgraded
+  // to a soft warning so the admin still ships, but is aware the invoice
+  // for this product will print "—" for HSN and fall back to the HSN-slab
+  // default for GST (0% if neither is set) until the fields are filled in.
+  if (publish && (!p.hsn || p.gst === '' || p.gst == null)) {
+    warns.push('HSN or GST is blank — invoices for this product will use the fall-back rate until you fill them in from the drawer.');
+  }
   if (warns.length) toast(`Saved. Heads up: ${warns.join(' ')}`);
   // Respect the Status dropdown. Previously this line forced status to
   // 'Active' on every save, so picking Hidden/Draft in the dropdown had
@@ -652,6 +662,67 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
   return {
     closeDrawer: () => closeDrawer(),
     dashRange: (el) => { setDashRange(Number(el.dataset.v)); renderPage(); },
+    reportsTab: (el) => { setReportsTab(el.dataset.v); renderPage(); },
+    reportsRange: (el) => { setReportsRange(Number(el.dataset.v)); renderPage(); },
+    reportsPage: (el) => { setReportsPage(el.dataset.tab, Number(el.dataset.v)); renderPage(); },
+    // Reports → export helpers. Each `what` writes the same rows shown on
+    // screen using the active date range so the CSV and the UI never
+    // disagree. Inventory exports ignore the range (it's a live snapshot).
+    exportReport: (el) => {
+      const what = el.dataset.what;
+      const range = getReportsRange();
+      const inRange = (o) => range === 0 || inDays(o, 0, range);
+      const inPeriod = orders.filter(inRange);
+      const stamp = iso(TODAY);
+      const custName = (cid) => (CUST[cid]?.name || 'Guest');
+      if (what === 'payments' || what === 'payments-by-method') {
+        const paidOrders = inPeriod.filter(paid);
+        if (what === 'payments-by-method') {
+          const byMethod = {};
+          paidOrders.forEach((o) => { const m = o.payment?.method || 'Unknown'; byMethod[m] = (byMethod[m] || 0) + (o.total || 0); });
+          const total = paidOrders.reduce((a, o) => a + (o.total || 0), 0);
+          const rows = [['Method', 'Orders', 'Amount', 'Share of total %']];
+          Object.entries(byMethod).sort((a, b) => b[1] - a[1]).forEach(([m, v]) => rows.push([m, paidOrders.filter((o) => (o.payment?.method || 'Unknown') === m).length, v, total ? ((v / total) * 100).toFixed(2) : '0.00']));
+          downloadCSV(`payments-by-method-${stamp}.csv`, rows);
+          return;
+        }
+        const rows = [['Date', 'Order', 'Customer', 'Method', 'Status', 'Amount']];
+        paidOrders.sort((a, b) => new Date(b.placed) - new Date(a.placed)).forEach((o) => rows.push([iso(new Date(o.placed)), o.id, custName(o.cid), o.payment?.method || '', o.payment?.status || '', o.total || 0]));
+        downloadCSV(`payments-${stamp}.csv`, rows);
+        return;
+      }
+      if (what === 'orders-website' || what === 'orders-store') {
+        const filterFn = what === 'orders-website' ? isWebsiteOrder : isStoreOrder;
+        const rows = [['Placed', 'Order', 'Customer', 'Source', 'Items', 'Total', 'Payment status', 'Order status']];
+        inPeriod.filter(filterFn).sort((a, b) => new Date(b.placed) - new Date(a.placed)).forEach((o) => {
+          const items = (o.items || []).reduce((s, it) => s + (it.qty || 0), 0);
+          rows.push([iso(new Date(o.placed)), o.id, custName(o.cid), o.source || '', items, o.total || 0, o.payment?.status || '', o.status || '']);
+        });
+        downloadCSV(`${what}-${stamp}.csv`, rows);
+        return;
+      }
+      if (what === 'inventory' || what === 'inventory-by-category') {
+        const list = products.filter((p) => p.status !== 'Hidden').flatMap((p) => (p.variants || []).map((v) => {
+          const ps = pieces.filter((u) => u.vid === v.id);
+          const inStock = ps.filter((u) => u.status === 'In stock').length;
+          const reserved = ps.filter((u) => ['Reserved', 'Packed'].includes(u.status)).length;
+          const value = inStock * (Number(p.price) || 0);
+          return { p, v, inStock, reserved, value };
+        }));
+        if (what === 'inventory-by-category') {
+          const byCat = {};
+          list.forEach((r) => { const name = CAT[r.p.cat]?.name || 'Uncategorised'; if (!byCat[name]) byCat[name] = { units: 0, value: 0 }; byCat[name].units += r.inStock; byCat[name].value += r.value; });
+          const rows = [['Category', 'Units in stock', 'Stock value at MRP']];
+          Object.entries(byCat).sort((a, b) => b[1].value - a[1].value).forEach(([name, data]) => rows.push([name, data.units, data.value]));
+          downloadCSV(`inventory-by-category-${stamp}.csv`, rows);
+          return;
+        }
+        const rows = [['Product', 'Category', 'Colour', 'Size', 'SKU', 'In stock', 'Reserved', 'Unit price', 'Stock value']];
+        list.forEach((r) => rows.push([r.p.name, CAT[r.p.cat]?.name || '', r.v.colour || '', r.v.size || '', r.v.sku || '', r.inStock, r.reserved, r.p.price || 0, r.value]));
+        downloadCSV(`inventory-${stamp}.csv`, rows);
+        return;
+      }
+    },
     setTab: (el) => {
       const v = el.dataset.v;
       setSetTab(v);
@@ -1042,6 +1113,20 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
     rejectReturn: async (el) => { const v = await ask({ title: 'Reject return', text: 'She is told the reason by email.', ok: 'Reject', danger: true, fields: [{ id: 'r', label: 'Reason', type: 'area', required: true }] }); if (!v) return; const id = el.dataset.id; returns.find((x) => x.id === id).status = 'Rejected'; toast('Return rejected.'); returnDrawer(id); renderPage(); renderNav(); sync(api.returns.reject(id), 'reject return'); },
     syncNow: (el) => { const id = el.dataset.id; const s = shipLog.find((x) => x.id === id); if (s) s.webhook = 'Received'; toast('Latest status pulled from Shiprocket.'); renderPage(); renderNav(); sync(api.shipping.sync(id), 'sync shipping event'); },
     newOrder: () => { resetDraftO(); newOrderDrawer(); },
+    // POS actions. The till draft lives on the same `draftO` the New Order
+    // drawer reads; the POS page renders a mirror of its items, and
+    // Finish-sale just opens the drawer the drawer is already pointed at.
+    posClear: () => { resetDraftO(); renderPage(); },
+    posRemoveLine: (el) => {
+      const d = getDraftO(); if (!d) return;
+      d.items.splice(Number(el.dataset.i), 1);
+      renderPage();
+    },
+    posCheckout: () => {
+      const d = getDraftO();
+      if (!d || !d.items.length) return toast('Scan at least one saree first.');
+      newOrderDrawer('__redraw');
+    },
     // Toggle between "existing customer" (dropdown) and "+ new customer"
     // (inline name+phone inputs) in the New Order drawer.
     orderCustMode: (el) => {
@@ -1133,7 +1218,7 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         _id: id,
         placed: placed.toISOString(),
         cid: d.cid,
-        items: d.items.map((it) => ({ pid: it.pid, vid: it.vid, qty: Number(it.qty) || 1, price: Number(it.price) || 0, stitch: null })),
+        items: d.items.map((it) => ({ pid: it.pid, vid: it.vid, qty: Number(it.qty) || 1, price: Number(it.price) || 0, stitch: null, piece: it.piece || null })),
         sub,
         coupon: d.coupon ? d.coupon.trim() : null,
         discount,
@@ -1150,6 +1235,30 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         deliveredAt: null,
       };
 
+      // POS: which pieces were scanned at the till. Each line that carries
+      // a `piece` is moved to Sold with the new order id after the order
+      // is persisted, so the till sale decrements live stock immediately.
+      const posPieceCodes = d.items.map((it) => it.piece).filter(Boolean);
+      // Pre-reserve each scanned piece against the new order id BEFORE
+      // creating the order. The backend's reservePiecesForOrder then sees
+      // the piece is already Reserved for this order and skips the
+      // claim-by-vid fallback — otherwise it would reserve a different
+      // in-stock piece of the same variant and the scanned saree would
+      // end up "Sold but orphaned" while a sibling piece stayed Reserved.
+      if (posPieceCodes.length) {
+        const preResults = await Promise.allSettled(
+          posPieceCodes.map((code) => api.pieces.move(code, { to: 'Reserved', oid: id })),
+        );
+        const preFailed = preResults.filter((r) => r.status === 'rejected');
+        if (preFailed.length) {
+          // Roll back whatever did reserve so we don't leave half-locked pieces behind.
+          const reservedOk = preResults
+            .map((r, i) => (r.status === 'fulfilled' ? posPieceCodes[i] : null))
+            .filter(Boolean);
+          await Promise.allSettled(reservedOk.map((code) => api.pieces.move(code, { to: 'In stock', oid: null })));
+          return fail(`Could not reserve ${preFailed.length} piece(s) at the till. The sale was not created.`);
+        }
+      }
       try {
         const saved = await api.orders.create(doc);
         const row = { ...saved, id: saved._id || id };
@@ -1171,20 +1280,46 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
             invoiceMsg = ` Order created, but invoice could not be issued: ${ivErr.message}`;
           }
         }
+        // Hand the order over at the counter. api.orders.ship:
+        //   - transitions pre-reserved pieces Reserved → Packed → Sold
+        //   - stamps shippedAt + deliveredAt on the order
+        //   - writes a "Delivered in-store (Walk-in)" shipping log entry
+        //     so the handover is visible on the Shipping page alongside
+        //     the storefront courier events.
+        let piecesMsg = '';
+        if (posPieceCodes.length) {
+          try {
+            await api.orders.ship(row.id);
+            posPieceCodes.forEach((code) => {
+              const u = PIECE[code];
+              if (u) { u.status = 'Sold'; u.oid = row.id; }
+            });
+            piecesMsg = ` ${plural(posPieceCodes.length, 'piece')} marked sold.`;
+            refresh('pieces').catch(() => { /* already toasted by refresh */ });
+            refresh('shipping').catch(() => { /* already toasted by refresh */ });
+          } catch (shipErr) {
+            piecesMsg = ` Order saved, but handover log failed: ${shipErr.message}. Reconcile from Barcodes.`;
+          }
+        }
         resetDraftO();
         closeDrawer();
-        toast(`Order ${row.id} created.${invoiceMsg}`);
+        toast(`Order ${row.id} created.${invoiceMsg}${piecesMsg}`);
         renderPage();
         renderNav();
-        // Walk-in orders are packed right at the counter — hop straight to
-        // the Packing bench with the session pre-loaded so the staff's next
-        // action (scan the piece) ships it without any clicks.
-        if (row.source === 'Walk-in' && row.status === 'Label generated') {
+        // Walk-in orders without scanned pieces (phone/WhatsApp walk-ins)
+        // still route through packing. POS till sales land as Delivered
+        // with pieces already Sold — nothing to pack.
+        if (row.source === 'Walk-in' && row.status === 'Label generated' && !posPieceCodes.length) {
           packStartScan(row);
           setPackFb('ok', `Packing ${row.id} for ${CUST[row.cid]?.name || 'this order'}. Scan ${plural(row.items.length, 'piece')}.`);
           navigate('/packing');
         }
       } catch (e) {
+        // Release any pieces we pre-reserved so they don't stay locked to
+        // a non-existent order id.
+        if (posPieceCodes.length) {
+          await Promise.allSettled(posPieceCodes.map((code) => api.pieces.move(code, { to: 'In stock', oid: null })));
+        }
         fail(`Failed to create order: ${e.message}`);
       }
     },
@@ -1332,6 +1467,31 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
     removeVideo: () => { readProductForm(); const dp = getDraftP(); dp.video = false; dp.videoName = ''; dp.videoUrl = ''; productDrawer('__redraw'); },
     bulkStatus: async () => { const ids = lvSelected('products'); const v = await ask({ title: `Change status of ${plural(ids.length, 'product')}`, ok: 'Apply', fields: [{ id: 's', label: 'Status', type: 'select', options: [['Active', 'Live'], 'Draft', 'Hidden'] }] }); if (!v) return; ids.forEach((id) => { PROD[id].status = v.s; }); LV.products.sel.clear(); toast(`${plural(ids.length, 'product')} set to ${v.s === 'Active' ? 'live' : v.s.toLowerCase()}.`); rerender(); sync(api.products.bulkStatus(ids, v.s), 'update product statuses'); },
     bulkFeature: () => { const ids = lvSelected('products').filter((id) => PROD[id].status === 'Active'); ids.forEach((id) => { if (!featured.includes(id)) featured.push(id); }); LV.products.sel.clear(); toast(ids.length ? `${plural(ids.length, 'product')} added to featured weaves.` : 'Only live products can be featured.'); renderPage(); if (ids.length) sync(api.featured.set(featured), 'update featured'); },
+    bulkDelete: async () => {
+      const ids = lvSelected('products');
+      if (!ids.length) return;
+      const ok = await ask({
+        title: `Are you sure you want to delete ${plural(ids.length, 'product')}?`,
+        text: `${ids.length === 1 ? 'The selected product' : `All ${ids.length} selected products`} and every piece still in stock, reserved or packed against ${ids.length === 1 ? 'it' : 'them'} will be removed. Orders already placed are unaffected. This cannot be undone.`,
+        ok: 'Delete',
+        danger: true,
+      });
+      if (!ok) return;
+      // Remove from local state first so the rows disappear instantly;
+      // featured list and selection get cleared too so no dangling refs.
+      const idSet = new Set(ids);
+      for (let i = products.length - 1; i >= 0; i -= 1) {
+        if (idSet.has(products[i].id) || idSet.has(products[i]._id)) products.splice(i, 1);
+      }
+      ids.forEach((id) => { delete PROD[id]; });
+      for (let i = featured.length - 1; i >= 0; i -= 1) {
+        if (idSet.has(featured[i])) featured.splice(i, 1);
+      }
+      LV.products.sel.clear();
+      renderPage();
+      toast(`${plural(ids.length, 'product')} deleted.`);
+      sync(api.products.bulkRemove(ids), 'bulk delete products');
+    },
     newCategory: () => categoryDrawer('new'),
     editCategory: (el) => categoryDrawer(el.dataset.id),
     deleteCategory: async (el) => {
@@ -2140,22 +2300,24 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         // Title-cased headers for display. The admin parser + backend
         // both normalise headers (lowercase, strip spaces/underscores)
         // so "Selling Price" matches the legacy "selling_price" key.
-        // `Hex Code` is optional — supply it only when you want to
-        // override the auto-resolved swatch for a custom colour name.
-        ['Name', 'Category', 'Selling Price', 'MRP', 'Quantity', 'Weave', 'Occasions', 'Colour', 'Hex Code', 'SKU', 'Status'],
+        // `Hex Code`, `HSN` and `GST %` are optional — left blank in every
+        // sample row so an admin who downloads the template and uploads
+        // it unchanged doesn't inherit example tax values by accident.
+        // Fill them per product only when the accountant has confirmed.
+        ['Name', 'Category', 'Selling Price', 'MRP', 'Quantity', 'Weave', 'Occasions', 'Colour', 'Hex Code', 'SKU', 'HSN', 'GST %', 'Status'],
         // Single-colour example — colour and qty are plain values.
-        ['Peacock blue Mysore silk', sampleCat, 12500, 15000, '10', 'Mysore Silk', 'Festive|Everyday', 'Peacock', '', '', 'Active'],
-        // Multi-colour example — colour / qty / hex are pipe-separated
-        // and line up positionally: 3 variants, 500 pieces each.
-        ['Festive silk saree', sampleCat, 9500, 12000, '500|500|500', 'Mysore Silk', 'Festive|Everyday', 'Peacock|Purple|Green', '', '', 'Active'],
-        // Custom colour name with explicit hex — the Hex Code column
-        // overrides the auto-resolve so "Rust Orange" gets exactly the
-        // swatch you specify instead of a neutral grey fallback.
-        ['Rust Orange Kanjeevaram', sampleCat, 18500, 22000, '5', 'Kanjivaram', 'Festive|Bridal', 'Rust Orange', '#B7410E', '', 'Active'],
+        ['Peacock blue Mysore silk', sampleCat, 12500, 15000, '10', 'Mysore Silk', 'Festive|Everyday', 'Peacock', '', '', '', '', 'Active'],
+        // Multi-colour example — colour / qty are pipe-separated and line
+        // up positionally: 3 variants, 500 pieces each.
+        ['Festive silk saree', sampleCat, 9500, 12000, '500|500|500', 'Mysore Silk', 'Festive|Everyday', 'Peacock|Purple|Green', '', '', '', '', 'Active'],
+        // Custom colour with explicit hex — the Hex Code column overrides
+        // the auto-resolve so "Rust Orange" gets exactly the swatch you
+        // specify instead of a neutral grey fallback.
+        ['Rust Orange Kanjeevaram', sampleCat, 18500, 22000, '5', 'Kanjivaram', 'Festive|Bridal', 'Rust Orange', '#B7410E', '', '', '', 'Active'],
         // Multi-colour with a single qty — repeated for every variant,
         // so this row creates 2 variants with 250 pieces each.
-        ['Ivory Banarasi with gold pallu', 'Banarasi', 28000, 32000, '250', 'Banarasi', 'Bridal', 'Ivory|Lavender', '', '', 'Active'],
-        ['', '', '', '', '', '', '', '', '', '', ''],
+        ['Ivory Banarasi with gold pallu', 'Banarasi', 28000, 32000, '250', 'Banarasi', 'Bridal', 'Ivory|Lavender', '', '', '', '', 'Active'],
+        ['', '', '', '', '', '', '', '', '', '', '', '', ''],
       ], {
         validations: {
           1: { label: 'category',  options: categoryOptions },
@@ -2165,15 +2327,17 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
           // syntax works for multi-colour / multi-occasion rows.
           6: { label: 'occasions', options: occasionOptions, multi: true },
           7: { label: 'colour',    options: colourOptions,   multi: true },
-          10: { label: 'status',   options: statusOptions },
+          12: { label: 'status',   options: statusOptions },
         },
         // Money columns: render with two decimal places (e.g. 12500.00) so
         // the admin sees a currency-shaped number and partial-rupee prices
         // like 1499.50 survive a round-trip through Excel without being
-        // truncated to the integer.
+        // truncated to the integer. HSN stays as text so the leading zero
+        // on codes like "0404" isn't stripped by Excel.
         numberFormats: {
           2: '0.00', // selling_price
           3: '0.00', // mrp
+          11: '0',   // gst (integer percent)
         },
       });
     },
@@ -2339,7 +2503,7 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
           // ("Selling Price", "MRP", "Quantity") match the internal
           // keys ("selling_price", "mrp", "qty"). Lowercase, strip
           // spaces/hyphens, then alias a handful of common variants.
-          const aliases = { quantity: 'qty', compareat: 'mrp', hexcode: 'hex', hexcolour: 'hex', hexcolor: 'hex' };
+          const aliases = { quantity: 'qty', compareat: 'mrp', hexcode: 'hex', hexcolour: 'hex', hexcolor: 'hex', gstpct: 'gst', gstrate: 'gst', gstpercent: 'gst', hsncode: 'hsn' };
           const normaliseHeader = (h) => {
             const key = String(h || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
             return aliases[key.replace(/_/g, '')] || key;
@@ -2403,6 +2567,12 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
             const hex = col('hex') >= 0 ? (r[col('hex')] || '') : '';
             const size = col('size') >= 0 ? (r[col('size')] || '') : '';
             const sku = col('sku') >= 0 ? (r[col('sku')] || '') : '';
+            // HSN + GST are both optional in the template. Blank cells pass
+            // through as empty strings and the backend stores them as
+            // undefined so downstream GST resolution falls back to the
+            // HSN-chapter default rate.
+            const hsn = col('hsn') >= 0 ? (r[col('hsn')] || '') : '';
+            const gst = col('gst') >= 0 ? (r[col('gst')] || '') : '';
             const statusRaw = col('status') >= 0 ? (r[col('status')] || '') : '';
             const status = ['Draft', 'Active', 'Hidden'].includes(statusRaw) ? statusRaw : 'Draft';
             // Total qty for the preview — pads a short qty list the same
@@ -2434,7 +2604,7 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
               colour: namedColours.length
                 ? namedColours.join(', ')
                 : (colours.length ? 'No variant' : 'None'),
-              occasions, weave, hex, size, sku, status,
+              occasions, weave, hex, size, sku, hsn, gst, status,
               catName: cat.name, ok: true,
             };
           });
@@ -2472,6 +2642,8 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
             hex: r.hex,
             size: r.size,
             sku: r.sku,
+            hsn: r.hsn,
+            gst: r.gst,
             status: r.status,
           }));
           if (!payload.length) return;
@@ -2859,6 +3031,44 @@ export function handleScan(raw, { navigate, renderPage, renderNav, source }) {
   const code = String(raw || '').trim().toUpperCase();
   if (!code) return;
   scanStats.today += 1;
+
+  // POS till — each scan adds the exact piece to the running draft. SKU
+  // scans are resolved to a free in-stock piece of that variant so the
+  // staff can grab the next hanger and scan the SKU tag if the piece
+  // label is damaged. Falls back to a toast + bad-beep when the code
+  // matches nothing we can sell.
+  //
+  // Treat any scan on the /pos route as a till scan — even if focus has
+  // drifted off the dedicated scan box (the New Order drawer takes focus
+  // when it opens), the scanner's keyboard-wedge fires with source='global'
+  // and would otherwise open the piece-detail drawer instead of appending.
+  const onPosRoute = typeof window !== 'undefined' && window.location?.pathname === '/pos';
+  if (source === 'pos' || (onPosRoute && source !== 'pack')) {
+    let piece = findPiece(code);
+    if (!piece) {
+      const r = bySku(code);
+      if (r) piece = pieces.find((x) => x.vid === r.v.id && x.status === 'In stock');
+      if (!piece && r) { beep(false); toast(`${r.p.name}, ${r.v.colour}: no piece left in stock.`); return; }
+    }
+    if (!piece) { beep(false); toast(`Scanned ${code}. Nothing in the store matches it.`); return; }
+    if (piece.status && piece.status !== 'In stock') {
+      beep(false); toast(`Piece ${piece._id || piece.code || piece.id} is ${String(piece.status).toLowerCase()} — can't sell it again.`); return;
+    }
+    const result = appendPieceToPosDraft(piece);
+    if (!result.ok) { beep(false); toast(result.reason); return; }
+    beep(true); toast(`Added ${result.p.name}, ${result.v.colour}.`);
+    // First scan pops the New Order drawer open with the saree pre-filled;
+    // subsequent scans redraw it in place so the staff sees the growing
+    // bill alongside the (still empty) customer fields.
+    newOrderDrawer('__redraw');
+    // Always hand focus back to the POS scan box so the next beep-scan
+    // lands there instead of the drawer's close button or document body —
+    // otherwise subsequent scans fall through to the generic entity-opener
+    // and pop the piece-detail drawer on top.
+    setTimeout(() => document.getElementById('posScan')?.focus(), 50);
+    renderPage?.();
+    return;
+  }
 
   // Not on the packing page → just open whatever matches.
   if (source !== 'pack' && !getPack()) {

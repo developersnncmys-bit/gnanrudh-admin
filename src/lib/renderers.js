@@ -140,7 +140,7 @@ export function listView(id, cfg) {
   const filteredIds = new Set(rows.map((r) => r.id));
   [...s.sel].forEach((x) => { if (!filteredIds.has(x)) s.sel.delete(x); });
   const allSel = pageRows.length > 0 && pageRows.every((r) => s.sel.has(r.id));
-  const tabs = cfg.tabs ? `<div class="tabs" role="tablist">${cfg.tabs.map((t) => { const n = cfg.rows.filter(t.filter || (() => true)).length; return `<button type="button" role="tab" class="tab" aria-selected="${t.id === s.tab}" data-lv="${id}" data-lv-tab="${t.id}">${esc(t.label)}${t.count === false ? '' : `<span class="n${t.hot && n ? ' hot' : ''}">${nf.format(n)}</span>`}</button>`; }).join('')}</div>` : '';
+  const tabs = cfg.tabs ? `<div class="tabs" role="tablist">${cfg.tabs.map((t) => { const matching = cfg.rows.filter(t.filter || (() => true)); const n = matching.length; const extraLabel = typeof t.extra === 'function' ? t.extra(matching) : t.extra; return `<button type="button" role="tab" class="tab" aria-selected="${t.id === s.tab}" data-lv="${id}" data-lv-tab="${t.id}">${esc(t.label)}${t.count === false ? '' : `<span class="n${t.hot && n ? ' hot' : ''}">${nf.format(n)}</span>`}${extraLabel ? `<span class="sub" style="margin-left:6px;font-weight:500">${esc(extraLabel)}</span>` : ''}</button>`; }).join('')}</div>` : '';
   const sortIco = (d) => `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="m7 9 5-5 5 5" opacity="${d === 'asc' ? 1 : .3}"/><path d="m7 15 5 5 5-5" opacity="${d === 'desc' ? 1 : .3}"/></svg>`;
   const tabNote = tab?.note ? `<div class="note n-info" style="margin:12px 20px 0">${tab.note}</div>` : '';
   return `<section class="panel">${tabs}${tabNote}
@@ -157,7 +157,7 @@ export function listView(id, cfg) {
     </tbody></table></div>
     <div class="tfoot"><span>${pageSize > 0 && totalRows > 0
       ? `Showing ${nf.format(pageStart + 1)}–${nf.format(pageStart + pageRows.length)} of ${nf.format(totalRows)} ${totalRows === 1 ? (cfg.noun || 'row') : (cfg.noun ? `${cfg.noun}s` : 'rows')}`
-      : `Showing ${nf.format(totalRows)} ${totalRows === 1 ? (cfg.noun || 'row') : (cfg.noun ? `${cfg.noun}s` : 'rows')}`}</span>${pageSize > 0 && pageCount > 1 ? pageNav(id, s.page, pageCount) : ''}${cfg.foot || ''}</div></section>`;
+      : `Showing ${nf.format(totalRows)} ${totalRows === 1 ? (cfg.noun || 'row') : (cfg.noun ? `${cfg.noun}s` : 'rows')}`}${typeof cfg.summaryExtra === 'function' ? cfg.summaryExtra(rows) : ''}</span>${pageSize > 0 && pageCount > 1 ? pageNav(id, s.page, pageCount) : ''}${cfg.foot || ''}</div></section>`;
 }
 
 // Compact pager rendered in the listView footer. Keyed by `data-lv-page`

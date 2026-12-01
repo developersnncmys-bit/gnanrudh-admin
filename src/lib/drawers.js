@@ -110,7 +110,7 @@ export function orderDrawer(id) {
         // fulfilment timeline.
         if (!isStorefront) {
           return `<div class="d-sec"><h3>Fulfillment</h3>
-            <p class="small muted" style="margin:0">Source "${esc(o.source || '—')}" — handled in-store, no shipping flow. Order state above reflects the current status.</p>
+            <p class="small muted" style="margin:0">Source "${esc(o.source || '—')}" — handed over at the counter, no courier. The handover is logged on the Shipping page.</p>
           </div>`;
         }
         // Storefront orders — full Shiprocket panel: weight/rate quote,
@@ -192,6 +192,52 @@ const paidLike = (status) => status === 'Paid' || status === 'COD collected';
 export let draftO = null;
 export const getDraftO = () => draftO;
 export const resetDraftO = () => { draftO = null; };
+
+// Point-of-sale till draft. Walk-in defaults — cash in hand, paid at the
+// counter, no courier. Customer starts blank so staff types the shopper's
+// name/phone after scanning. Reused across scans so the drawer builds up
+// into a single multi-item order.
+export function startPosDraft() {
+  draftO = {
+    cid: '',
+    items: [],
+    coupon: '',
+    discount: 0,
+    shipping: 0,
+    pin: '',
+    source: 'Walk-in',
+    status: 'Delivered',
+    payment: { method: 'Cash', status: 'Paid', rzp: '' },
+    generateInvoice: false,
+    useNewCustomer: true,
+    newCustomer: { name: '', phone: '', city: '' },
+  };
+  return draftO;
+}
+
+// Append a scanned piece as a new line on the active till draft. Starts a
+// fresh POS draft if none exists. Returns { ok, reason } so the caller can
+// beep + toast appropriately. Attaches the piece code to the line so
+// saveManualOrder can mark it Sold after the order lands.
+export function appendPieceToPosDraft(piece) {
+  if (!piece) return { ok: false, reason: 'No piece to add.' };
+  const ref = varRef(piece.vid);
+  if (!ref) return { ok: false, reason: 'Variant for this piece is missing.' };
+  if (!draftO || draftO.source !== 'Walk-in') startPosDraft();
+  if (draftO.items.some((it) => it.piece === (piece._id || piece.code || piece.id))) {
+    return { ok: false, reason: 'This piece is already on the till.' };
+  }
+  const price = Number(ref.v.price) || Number(ref.p.price) || 0;
+  draftO.items.push({
+    pid: ref.p.id,
+    vid: ref.v.id,
+    qty: 1,
+    price,
+    stitch: null,
+    piece: piece._id || piece.code || piece.id,
+  });
+  return { ok: true, p: ref.p, v: ref.v };
+}
 
 function orderTotals(d) {
   const sub = d.items.reduce((a, it) => a + (Number(it.price) || 0) * (Number(it.qty) || 1), 0);
@@ -711,8 +757,8 @@ export function productDrawer(id) {
         // via inputmode, and (b) strip any non-digit the user types or
         // pastes via a live oninput handler. GST allows a single decimal
         // point (some HSN classes are 2.5% / 7.5% etc.); HSN is digits only.
-        const hsnInput = `<input class="ctl" id="pf-hsn" value="${esc(p.hsn ?? '')}" inputmode="numeric" maxlength="8" placeholder="e.g. 5007" oninput="this.value=this.value.replace(/\\D/g,'')">`;
-        const gstInput = `<input class="ctl" id="pf-gst" value="${esc(p.gst ?? '')}" inputmode="decimal" placeholder="e.g. 5" oninput="this.value=this.value.replace(/[^\\d.]/g,'').replace(/(\\..*?)\\./g,'$1')">`;
+        const hsnInput = `<input class="ctl" id="pf-hsn" value="${esc(p.hsn ?? '')}" inputmode="numeric" maxlength="8" oninput="this.value=this.value.replace(/\\D/g,'')">`;
+        const gstInput = `<input class="ctl" id="pf-gst" value="${esc(p.gst ?? '')}" inputmode="decimal" oninput="this.value=this.value.replace(/[^\\d.]/g,'').replace(/(\\..*?)\\./g,'$1')">`;
         return `<div class="d-sec"><h3>GST</h3><div class="form-grid">${f('HSN code', 'pf-hsn', hsnInput, hsnHint)}${f('GST rate, %', 'pf-gst', gstInput, hint)}</div></div>`;
       })()}
       <p class="note n-bad" id="pf-error" role="alert" hidden></p>

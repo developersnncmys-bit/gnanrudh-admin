@@ -105,7 +105,7 @@ export const CUST = {};
 export const ORD = {};
 export const PIECE = {};
 
-export const PIECE_TONE = { 'In stock': 'ok', Reserved: 'warn', Packed: 'info', Shipped: 'neutral', Returned: 'pri', 'Written off': 'bad' };
+export const PIECE_TONE = { 'In stock': 'ok', Reserved: 'warn', Packed: 'info', Sold: 'neutral', Shipped: 'neutral', Returned: 'pri', 'Written off': 'bad' };
 
 /* Singletons mutated in place so existing imports keep working */
 export const SETTINGS = {
@@ -185,8 +185,8 @@ export const notifications = [
 ];
 
 export const NAV = [
-  ['Overview', [['dashboard', 'Dashboard', 'dash'], ['analytics', 'Analytics', 'analytics'], ['insights', 'Product insights', 'insights']]],
-  ['Sales', [['orders', 'Orders', 'orders', (q) => q.pending + q.ndr, true], ['packing', 'Packing', 'pack', (q) => q.ready], ['returns', 'Returns', 'returns', (q) => q.retReview + q.retRefund], ['shipping', 'Shipping', 'ship', (q) => q.webhook]]],
+  ['Overview', [['dashboard', 'Dashboard', 'dash'], ['analytics', 'Analytics', 'analytics'], ['insights', 'Product insights', 'insights'], ['reports', 'Reports', 'dl']]],
+  ['Sales', [['orders', 'Orders', 'orders', (q) => q.pending + q.ndr, true], ['pos', 'In-store sale', 'barcode'], ['packing', 'Packing', 'pack', (q) => q.ready], ['returns', 'Returns', 'returns', (q) => q.retReview + q.retRefund], ['shipping', 'Shipping', 'ship', (q) => q.webhook]]],
   ['Catalogue', [['products', 'Products', 'products'], ['categories', 'Categories', 'category'], ['occasions', 'Occasions', 'marketing'], ['priceRanges', 'Shop by price', 'coupon'], ['inventory', 'Inventory', 'inventory', (q) => q.oos, true], ['barcodes', 'Barcodes and stock', 'barcode']]],
   ['Customers', [['customers', 'Customers', 'customers'], ['reviews', 'Reviews', 'reviews', (q) => q.reviews]]],
   ['Content and offers', [['coupons', 'Coupons', 'coupon'], ['journal', 'Journal', 'journal'], ['storefront', 'Storefront pages', 'page']]],
