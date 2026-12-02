@@ -134,7 +134,13 @@ PAGES.orders = () => `<div class="page-head"><div><h1 class="h1">Orders</h1><p c
       { id: 'label', label: 'Label generated', filter: (o) => o.status === 'Label generated' },
       { id: 'transit', label: 'In transit', filter: (o) => o.status === 'In transit' },
       { id: 'ndr', label: 'Delivery failed', filter: (o) => o.status === 'Delivery failed', hot: true, note: 'Failed delivery alerts (NDR) from Shiprocket. Choose reattempt, update address or return to origin.' },
-      { id: 'delivered', label: 'Delivered', filter: (o) => o.status === 'Delivered' },
+      // Delivered is split by channel too — in-store sales are handed
+      // over at the counter so they land as Delivered from the moment
+      // the admin confirms the till; website orders become Delivered
+      // when Shiprocket's delivery webhook fires. Keeping them in
+      // separate tabs lets staff reconcile the two flows independently.
+      { id: 'delivered-instore', label: 'In-store delivered', filter: (o) => o.status === 'Delivered' && String(o.source || '').toLowerCase() !== 'storefront' },
+      { id: 'delivered-website', label: 'Website delivered', filter: (o) => o.status === 'Delivered' && String(o.source || '').toLowerCase() === 'storefront' },
       // Cancelled orders are kept in the DB (cancelOrder just flips the
       // status flag, it doesn't delete) so the admin can audit who
       // cancelled, when, and whether the piece reservation was released.

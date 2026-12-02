@@ -1567,10 +1567,50 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       const freshPid = getDraftP().id;
       if (!freshV || !freshPid || freshPid === 'new') return toast('Could not finalise the product save before receiving stock.');
       try {
-        await api.pieces.receive({ pid: freshPid, vid: freshV.id, qty, note: answer.n });
-        await Promise.all([refresh('pieces'), refresh('movements'), refresh('products')]);
+        const res = await api.pieces.receive({ pid: freshPid, vid: freshV.id, qty, note: answer.n });
+        // Inject the newly-created pieces into the local `pieces` array
+        // and PIECE index straight from the server's 201 response, so
+        // piecesOf(v.id, 'In stock') returns the new count on the very
+        // next drawer redraw. Previously we awaited refresh('pieces')
+        // first — on a cold cache that round-trip is slow enough that
+        // the drawer repainted with stale data for a beat, which read as
+        // "stock didn't update until I refreshed the page". The local
+        // mutation is authoritative for the brief window before the
+        // background refresh below reconciles.
+        const created = Array.isArray(res?.created) ? res.created : [];
+        created.forEach((u) => {
+          const row = { ...u, id: u._id, code: u._id };
+          pieces.push(row);
+          PIECE[row.id] = row;
+        });
+        // Also bump the variant's stale `v.stock` field on the live
+        // product doc so any surface that still reads it (e.g. the
+        // storefront's product cards until the next /products fetch)
+        // doesn't lag either.
+        const liveProd = PROD[freshPid];
+        const liveVar = liveProd?.variants?.find((x) => x.id === freshV.id);
+        if (liveVar) liveVar.stock = (Number(liveVar.stock) || 0) + qty;
         productDrawer('__redraw');
+        renderPage();
+        renderNav();
         toast(`Received ${plural(qty, 'piece')} of ${freshV.colour}.`);
+        // Background reconcile — pulls the canonical server state so any
+        // server-side sequence-suffix or stock-sync drift becomes the
+        // new baseline. Fire-and-forget; failures are already toasted
+        // by the refresh plumbing. The drawer redraw is guarded so a
+        // user who closed the product drawer between the receive and
+        // the refresh resolving doesn't see it pop back open —
+        // productDrawer('__redraw') calls openDrawer() unconditionally.
+        const redrawPid = freshPid;
+        Promise.all([refresh('pieces'), refresh('movements'), refresh('products')])
+          .then(() => {
+            renderPage();
+            renderNav();
+            const stillOpen = document.getElementById('drawer')?.classList.contains('open');
+            const stillOnSameProduct = getDraftP()?.id === redrawPid;
+            if (stillOpen && stillOnSameProduct) productDrawer('__redraw');
+          })
+          .catch(() => { /* already toasted */ });
       } catch (err) {
         toast(`Failed to receive stock: ${err.message}`);
       }
