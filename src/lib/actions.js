@@ -1328,7 +1328,11 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         if (!(Number(it.qty) >= 1)) return fail(`Line ${i + 1}: quantity must be at least 1.`);
         if (!(Number(it.price) >= 0)) return fail(`Line ${i + 1}: unit price must be zero or more.`);
       }
-      if (d.pin && !/^\d{6}$/.test(d.pin)) return fail('Pincode must be 6 digits.');
+      // Mirror the storefront checkout's AddressModal regex: 6 digits,
+      // first digit 1–9. Admin used to accept 0*****, which the Indian
+      // numbering plan doesn't issue and Shiprocket later rejects at push
+      // time — fail fast here so the staff fix it at the counter.
+      if (d.pin && !/^[1-9]\d{5}$/.test(d.pin)) return fail('Pincode must be 6 digits and can\'t start with 0.');
       // GSTIN is optional, but if provided it must match the Indian 15-char
       // format so the invoice doesn't print garbage under "Billed to".
       const gstin = String(d.billingGstin || '').trim().toUpperCase();
@@ -3049,6 +3053,12 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
           };
           updateProgress();
 
+          // Accumulate the Product docs the backend returns on each
+          // chunk so we can merge them into local state after the
+          // upload finishes — no follow-up GET /products needed. On a
+          // 232-product catalogue the refresh was 3.5 s on its own; for
+          // an 18-row import that's a huge win.
+          const allCreated = [];
           try {
             for (const chunk of chunks) {
               const res = await api.products.bulkCreate(chunk);
@@ -3056,9 +3066,9 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
               totals.ok += t.ok || 0;
               totals.failed += t.failed || 0;
               totals.pieces += t.pieces || 0;
-              if (!firstFail) {
-                const fail = (res?.results || []).find((r) => !r.ok);
-                if (fail) firstFail = fail;
+              for (const r of (res?.results || [])) {
+                if (r?.product) allCreated.push(r.product);
+                if (!firstFail && !r.ok) firstFail = r;
               }
               processed += chunk.length;
               updateProgress();
@@ -3086,24 +3096,28 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
             : '';
           const partialNote = hardError ? ` Upload stopped partway: ${hardError.message}.` : '';
           toast(`${totals.ok} ${totals.ok === 1 ? 'product' : 'products'} created${pieceNote}${skipNote}.${partialNote}`);
-          // Close the dialog BEFORE the catalogue refresh — paginating
-          // every product takes several seconds on a big store and the
-          // "Finishing up…" screen felt frozen to admins. The refresh
-          // runs in the background; renderPage/renderNav only fire if it
-          // succeeds so a stale list isn't painted over the fresh one.
+          // Local merge instead of refresh('products') + refresh('pieces').
+          // The backend returned the full Product docs it just created
+          // (with variant.stock seeded to the imported qty), so we can
+          // splice them into the admin's in-memory state and rerender
+          // instantly. Previously these two refreshes paginated the
+          // entire catalogue + the entire pieces collection — on a
+          // large store that was 15+ s of "Loading…" after a visibly
+          // successful upload.
           dlg.close();
-          if (totals.ok || totals.failed) {
-            Promise.resolve()
-              .then(async () => {
-                await refresh('products');
-                if (totals.pieces) await refresh('pieces');
-                renderPage(); renderNav();
-              })
-              .catch((err) => {
-                console.warn('[bulkAdd] background refresh failed:', err.message);
-                toast('Products created, but the catalogue list didn\'t refresh — reload the page to see them.');
-              });
+          if (allCreated.length) {
+            for (const p of allCreated) {
+              const normalized = { ...p, id: p._id };
+              // Freshest at the top, matches the Products page's
+              // 'created desc' default sort and the admin's mental
+              // model that "just added" rows are easy to find.
+              const existing = products.findIndex((x) => (x.id || x._id) === normalized.id);
+              if (existing >= 0) products[existing] = normalized;
+              else products.unshift(normalized);
+              PROD[normalized.id] = normalized;
+            }
           }
+          renderPage(); renderNav();
         });
       }
 

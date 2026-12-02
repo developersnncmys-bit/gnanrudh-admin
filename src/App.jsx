@@ -91,8 +91,10 @@ function App() {
     // page's heavy slice requests fire against the API simultaneously.
     // Each ensureXxx handles its own errors (toast + clear in-flight) so
     // we don't need a catch here beyond the rerender tick below.
-    ensureSlicesForPage(routeRef.current)
-      .then(() => { if (!cancelled) rerender(); })
+    // Progressive rerenders: rerender as EACH slice lands so the admin
+    // sees customer names, piece counts, etc. fill in progressively
+    // rather than all popping in after the slowest fetch finishes.
+    ensureSlicesForPage(routeRef.current, () => { if (!cancelled) rerender(); })
       .catch(() => { /* ensurers already toast on failure */ });
     return () => { cancelled = true; };
   }, [signedIn, rerender]);
@@ -184,8 +186,10 @@ function App() {
   useEffect(() => {
     if (bootState.status !== 'ready') return;
     let cancelled = false;
-    ensureSlicesForPage(route)
-      .then(() => { if (!cancelled) rerender(); })
+    // Progressive rerenders: each slice triggers its own rerender so
+    // secondary data (customer names, piece counts, review badges)
+    // fills in as its fetch lands instead of after the slowest one.
+    ensureSlicesForPage(route, () => { if (!cancelled) rerender(); })
       .catch(() => { /* ensurers already toast on failure */ });
     return () => { cancelled = true; };
   }, [route, bootState.status, rerender]);
@@ -635,13 +639,17 @@ function App() {
     pop.style.left = `${Math.max(8, r.right - 352)}px`;
   }, []);
 
-  // Wait for every lazy slice the current page needs before calling its
-  // renderer. Previously, navigating to a route whose slices hadn't been
-  // fetched yet (first visit to Barcodes, Orders, etc.) would render the
-  // PAGE template against empty arrays, painting a misleading "Nothing
-  // here" / "0 colours" empty state while data was still in flight. Now
-  // we render a spinner until the slices land, and then rerender.
-  const slicesReady = bootState.status === 'ready' && isPageReady(route);
+  // Render the page as soon as its PRIMARY slice (orders for dashboard,
+  // orders+customers for the orders list, etc.) is loaded — regardless
+  // of whether bootstrap has finished yet. Previously the content area
+  // was gated on `bootState.status === 'ready'`, which meant the user
+  // stared at a spinner while bootstrap's 9-endpoint parallel fetch ran
+  // even though the page itself was ready to render. Bootstrap data
+  // (SETTINGS, CAT, OCCASIONS, etc.) has safe defaults at module init
+  // time, so any UI reading it before bootstrap lands sees the default
+  // and auto-updates to the live value via the rerender setBootState
+  // triggers when bootstrap completes.
+  const slicesReady = bootState.status !== 'error' && isPageReady(route);
   const pageHtml = slicesReady && PAGES[route] ? PAGES[route]() : '';
 
   if (!signedIn) {
@@ -654,9 +662,7 @@ function App() {
         <Sidebar route={route} open={sideOpen} />
         <div className="main">
           <TopBar me={me} onMenu={() => setSideOpen((v) => !v)} onSearch={openPalette} onBell={onBell} onSignOut={signOut} />
-          {bootState.status === 'loading' ? (
-            <main className="content"><div className="page-loader"><div className="page-spinner" aria-hidden="true"></div><p className="page-loader-msg">Loading data from the server…</p></div></main>
-          ) : bootState.status === 'error' ? (
+          {bootState.status === 'error' ? (
             <main className="content">
               <h1 className="h1">Could not reach the API</h1>
               <p className="note n-bad" style={{ marginTop: 12 }}>{bootState.error}</p>

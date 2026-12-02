@@ -484,7 +484,7 @@ export function newOrderDrawer(mode) {
                  </div>
                </div>`}
         <div class="form-grid">
-          <div class="field"><label for="no-pin">Delivery pincode</label><input class="ctl" id="no-pin" inputmode="numeric" maxlength="6" value="${esc(d.pin)}" placeholder="6 digits"></div>
+          <div class="field"><label for="no-pin">Delivery pincode</label><input class="ctl" id="no-pin" inputmode="numeric" maxlength="6" value="${esc(d.pin)}" placeholder="6 digits"><span class="hint" id="no-pin-hint" style="min-height:1em">Mirrors the storefront format: 6 digits, first digit 1–9.</span></div>
           <div class="field"><label for="no-src">Source</label>${sel('no-src', ORDER_SOURCES, d.source)}</div>
         </div>
       </div>
@@ -555,7 +555,75 @@ export function newOrderDrawer(mode) {
     };
     el.onchange = el.oninput;
   };
-  bindText('no-pin', 'pin');
+  // Delivery pincode. Mirrors the storefront checkout's AddressModal
+  // behaviour: strip non-digits, format-check with /^[1-9]\d{5}$/ (6 digits,
+  // first can't be 0 — matches the Indian numbering plan), and when the
+  // field reaches a valid shape, debounce a 400 ms India Post lookup so
+  // the staff see "Resolved: City, State" (or "Not recognised") under the
+  // input without leaving the drawer. Keeps the same /pincode/<code> API
+  // the storefront uses; network failures degrade quietly to a muted hint
+  // so an outage never blocks a legitimate counter sale.
+  (() => {
+    const el = document.getElementById('no-pin');
+    const hint = document.getElementById('no-pin-hint');
+    if (!el || !hint) return;
+    const setHint = (text, tone = '') => {
+      hint.textContent = text;
+      hint.className = `hint${tone ? ` ${tone}` : ''}`;
+    };
+    let lookupTimer = null;
+    let lookupSeq = 0;
+    const runLookup = (code) => {
+      const my = ++lookupSeq;
+      setHint('Looking up pincode…');
+      fetch(`https://api.postalpincode.in/pincode/${code}`)
+        .then((r) => r.json())
+        .then((json) => {
+          if (my !== lookupSeq) return; // a newer edit superseded us
+          const entry = Array.isArray(json) ? json[0] : null;
+          const po = entry?.PostOffice?.[0];
+          const city = String(po?.District || '').trim();
+          const state = String(po?.State || '').trim();
+          if (entry?.Status === 'Success' && city && state) {
+            setHint(`Resolved: ${city}, ${state}`, 't-ok');
+            // Stash for downstream consumers (invoice billing address
+            // fallback, etc.) without overwriting anything the admin
+            // may have already typed.
+            d.pinCity = city;
+            d.pinState = state;
+          } else {
+            setHint('Pincode not recognised — double-check the digits.', 't-warn');
+            d.pinCity = '';
+            d.pinState = '';
+          }
+        })
+        .catch(() => {
+          if (my !== lookupSeq) return;
+          // Soft failure — the lookup is a convenience, don't block save.
+          setHint('Could not reach the pincode service. Format looks valid.', 'muted');
+        });
+    };
+    el.oninput = () => {
+      const raw = el.value.replace(/\D/g, '').slice(0, 6);
+      if (raw !== el.value) el.value = raw;
+      d.pin = raw;
+      if (lookupTimer) { clearTimeout(lookupTimer); lookupTimer = null; }
+      if (!raw) {
+        setHint('Mirrors the storefront format: 6 digits, first digit 1–9.');
+        return;
+      }
+      if (raw.length < 6) {
+        setHint(`${raw.length} of 6 digits.`);
+        return;
+      }
+      if (!/^[1-9]\d{5}$/.test(raw)) {
+        setHint('Pincode must be 6 digits and can\'t start with 0.', 't-bad');
+        return;
+      }
+      lookupTimer = setTimeout(() => runLookup(raw), 400);
+    };
+    el.onchange = el.oninput;
+  })();
   // Source is a plain label on manual orders now — every source (Walk-in /
   // Phone / WhatsApp / Instagram / Manual entry) lands as Delivered since
   // the piece is handed over at the counter. The previous Walk-in → Label
@@ -1048,7 +1116,7 @@ export function customerDrawer(id) {
       ${'' /* <div class="d-sec"><h3>Blouse measurement profiles</h3>${c.profiles.length ? `<div class="scroll" style="border:1px solid var(--line);border-radius:var(--r-md)"><table class="t"><thead><tr><th><span>Inches</span></th>${c.profiles.map((p) => `<th class="r"><span>${esc(p.who)}</span></th>`).join('')}</tr></thead><tbody>${M_FIELDS.map(([k, l]) => `<tr><td>${l}</td>${c.profiles.map((p) => `<td class="r">${p[k]}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="sub">Saved by her in her account. Used for one-tap stitching at checkout.</p>` : '<p class="small muted" style="margin:0">She hasn’t saved any measurements yet.</p>'}</div> */}
       <div class="d-sec"><h3>Notes <button type="button" class="link small" data-act="addNote" data-id="${c.id}">Add note</button></h3>${c.notes.length ? `<ul class="list">${c.notes.map((n) => `<li><span class="grow">${esc(n.text)}<span class="sub">${esc(fmtD(n.at))}</span></span></li>`).join('')}</ul>` : '<p class="small muted" style="margin:0">No notes yet. For example: “prefers lighter zari”.</p>'}</div>
       <div class="d-sec"><h3>Payments</h3><dl class="kv"><dt>Paid online</dt><dd>${c.payments.paid}</dd><dt>Cash on delivery</dt><dd>${c.payments.cod}</dd><dt>Refunded</dt><dd>${c.payments.refunded}</dd><dt>Pending</dt><dd>${c.payments.pending}</dd></dl></div>
-      <div class="d-sec"><h3>History</h3>${os.length ? `<ul class="list">${os.map((o) => `<li><span class="grow"><button type="button" class="link" data-open="order:${o.id}">${o.id}</button><span class="sub">${esc(fmtD(o.placed))}, ${esc(o.items.map((it) => PROD[it.pid].weave).join(', '))}</span></span>${pill(o.status, ORDER_TONE[o.status])}<span class="strong">${inr(o.total)}</span></li>`).join('')}${cr.map((r) => `<li><span class="grow">Return ${esc(r.id)}<span class="sub">${esc(r.reason)}</span></span>${pill(r.status, RET_TONE[r.status])}</li>`).join('')}</ul>` : '<p class="small muted" style="margin:0">No orders yet.</p>'}</div>
+      <div class="d-sec"><h3>History</h3>${os.length ? `<ul class="list">${os.map((o) => `<li><span class="grow"><button type="button" class="link" data-open="order:${o.id}">${o.id}</button><span class="sub">${esc(fmtD(o.placed))}, ${esc(o.items.map((it) => PROD[it.pid]?.weave || PROD[it.pid]?.name || 'Product removed').join(', '))}</span></span>${pill(o.status, ORDER_TONE[o.status])}<span class="strong">${inr(o.total)}</span></li>`).join('')}${cr.map((r) => `<li><span class="grow">Return ${esc(r.id)}<span class="sub">${esc(r.reason)}</span></span>${pill(r.status, RET_TONE[r.status])}</li>`).join('')}</ul>` : '<p class="small muted" style="margin:0">No orders yet.</p>'}</div>
       ${(() => {
         // CUS-03: wishlists in prod data hold IDs of products that were later deleted.
         // Silently skip missing products so the drawer never crashes on one bad ref.

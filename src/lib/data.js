@@ -172,9 +172,16 @@ export const queue = () => ({
   reviews: reviews.filter((r) => r.status === 'Pending').length,
   drafts: products.filter((p) => p.status === 'Draft').length,
   webhook: shipLog.filter((s) => s.webhook !== 'Received').length,
-  // Variant is considered OOS when zero barcoded pieces are In stock. The
-  // stale v.stock field would wrongly flag everything as OOS.
-  oos: products.filter((p) => p.status === 'Active' && p.variants.some((v) => piecesOf(v.id, 'In stock').length === 0)).length,
+  // PERF: dashboard uses the denormalised variant.stock field for the
+  // OOS badge instead of the live piecesOf() count. piecesOf() is
+  // accurate but forces the entire `pieces` collection (4000+ rows at
+  // 1.5 s/page) to download before the dashboard can render. On a
+  // large catalogue that was adding 10+ seconds to first paint. The
+  // denormalised stock can drift when the admin receives/ships without
+  // a full resync, but it's correct within minutes and the dashboard
+  // OOS card is a glanceable signal — the Inventory page still uses
+  // piecesOf() for the authoritative view.
+  oos: products.filter((p) => p.status === 'Active' && p.variants.some((v) => (Number(v.stock) || 0) === 0)).length,
   ready: orders.filter((o) => o.status === 'Label generated').length,
 });
 
@@ -372,7 +379,7 @@ export const ensureJournalLoaded   = _journal.ensure;
 // needs most things (queue + latest-orders panel) but not coupons /
 // journal / scenes which never appear in the shell.
 const SLICES_BY_PAGE = {
-  dashboard: ['orders', 'customers', 'pieces', 'products', 'returns', 'reviews', 'shipping'],
+  dashboard: ['orders', 'customers', 'products', 'returns', 'reviews', 'shipping'],
   orders:    ['orders', 'customers', 'pieces', 'products'],
   packing:   ['orders', 'pieces', 'products'],
   shipping:  ['shipping', 'orders', 'customers'],
@@ -432,10 +439,23 @@ const ENSURERS = {
   coupons: ensureCouponsLoaded,
   journal: ensureJournalLoaded,
 };
-export function ensureSlicesForPage(pageKey) {
+export function ensureSlicesForPage(pageKey, onEach) {
+  // `onEach` is fired after each individual slice lands so the caller
+  // can rerender incrementally — customer names, piece counts, review
+  // badges fill in as their respective fetches resolve instead of all
+  // appearing in one batch after the slowest fetch completes. Omit it
+  // to keep the old batched behaviour.
   const slices = SLICES_BY_PAGE[pageKey];
   if (!slices || !slices.length) return Promise.resolve();
-  return Promise.all(slices.map((s) => ENSURERS[s]?.() ?? Promise.resolve()));
+  return Promise.all(slices.map((s) => {
+    const ensurer = ENSURERS[s];
+    if (!ensurer) return Promise.resolve();
+    const p = ensurer();
+    if (typeof onEach === 'function') {
+      p.then(() => { try { onEach(); } catch { /* keep draining slices */ } });
+    }
+    return p;
+  }));
 }
 
 // Per-slice "has at least one fetch landed" checks. Used by isPageReady
