@@ -13,7 +13,7 @@ import {
   sessions, ensureSessionsLoaded, refreshSessions,
   inDays, paid,
 } from './data.js';
-import { ORDER_TONE, PAY_TONE, RET_TONE, sw, swv, prodCell, variantOf, seg, LV, lvSelected } from './renderers.js';
+import { ORDER_TONE, PAY_TONE, RET_TONE, sw, swv, prodCell, variantOf, seg, LV, lvSelected, gstLines } from './renderers.js';
 import {
   closeDrawer, orderDrawer, returnDrawer, productDrawer, categoryDrawer, customerDrawer, articleDrawer, pageDrawer, featuredDrawer,
   getDraftP, readProductForm, insightDrawer, cartDrawer, openEntity,
@@ -701,6 +701,65 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         downloadCSV(`${what}-${stamp}.csv`, rows);
         return;
       }
+      if (what === 'gst' || what === 'gst-by-slab') {
+        // GST views only include paid orders — unpaid orders haven't
+        // crystallised into a tax event yet, same filter as the on-screen
+        // register. gstLines resolves state + taxable + tax from the live
+        // catalogue; keep the backend's computeGstRate as the authority
+        // on which slab each item falls into.
+        const paidOrders = inPeriod.filter(paid).sort((a, b) => new Date(b.placed) - new Date(a.placed));
+        const rows = paidOrders.map((o) => {
+          const g = gstLines(o);
+          const scale = o.sub ? o.total / o.sub : 1;
+          const slabs = {};
+          (o.items || []).forEach((it) => {
+            const p = PROD[it.pid]; if (!p) return;
+            const slab = Number(p.gst) || 0;
+            const gross = (Number(it.price) + (it.stitch ? it.stitch.price : 0)) * scale;
+            const taxable = gross / (1 + slab / 100);
+            const tax = gross - taxable;
+            if (!slabs[slab]) slabs[slab] = { taxable: 0, tax: 0 };
+            slabs[slab].taxable += taxable;
+            slabs[slab].tax += tax;
+          });
+          return { o, g, slabs };
+        });
+        if (what === 'gst-by-slab') {
+          const bySlab = {};
+          rows.forEach((r) => {
+            Object.entries(r.slabs).forEach(([slab, v]) => {
+              const key = `${slab}%`;
+              if (!bySlab[key]) bySlab[key] = { taxable: 0, tax: 0, orders: 0 };
+              bySlab[key].taxable += v.taxable;
+              bySlab[key].tax += v.tax;
+            });
+            Object.keys(r.slabs).forEach((slab) => { bySlab[`${slab}%`].orders += 1; });
+          });
+          const out = [['Slab', 'Orders', 'Taxable value', 'Tax']];
+          Object.entries(bySlab)
+            .sort((a, b) => Number(a[0].replace('%', '')) - Number(b[0].replace('%', '')))
+            .forEach(([slab, v]) => out.push([slab, v.orders, v.taxable.toFixed(2), v.tax.toFixed(2)]));
+          downloadCSV(`gst-by-slab-${stamp}.csv`, out);
+          return;
+        }
+        const out = [[
+          'Date', 'Order', 'Invoice', 'Customer', 'GSTIN', 'Business name',
+          'Place of supply', 'Intra-state', 'Taxable value', 'CGST', 'SGST', 'IGST', 'Total',
+        ]];
+        rows.forEach(({ o, g }) => {
+          const c = CUST[o.cid] || { name: 'Guest' };
+          const cgst = g.intra ? g.tax / 2 : 0;
+          const sgst = cgst;
+          const igst = g.intra ? 0 : g.tax;
+          out.push([
+            iso(new Date(o.placed)), o.id, o.invoice || '', c.name, o.billingGstin || '',
+            o.billingName || '', g.place || '', g.intra ? 'Yes' : 'No',
+            g.taxable.toFixed(2), cgst.toFixed(2), sgst.toFixed(2), igst.toFixed(2), (o.total || 0).toFixed(2),
+          ]);
+        });
+        downloadCSV(`gst-register-${stamp}.csv`, out);
+        return;
+      }
       if (what === 'inventory' || what === 'inventory-by-category') {
         const list = products.filter((p) => p.status !== 'Hidden').flatMap((p) => (p.variants || []).map((v) => {
           const ps = pieces.filter((u) => u.vid === v.id);
@@ -1127,11 +1186,45 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       if (!d || !d.items.length) return toast('Scan at least one saree first.');
       newOrderDrawer('__redraw');
     },
-    // Toggle between "existing customer" (dropdown) and "+ new customer"
-    // (inline name+phone inputs) in the New Order drawer.
-    orderCustMode: (el) => {
+    // Pick an existing customer from the live search results in the new
+    // order drawer. Prefills the pincode from the customer's recorded
+    // pinPrefix so staff don't retype it.
+    orderCustPick: (el) => {
       const d = getDraftO(); if (!d) return;
-      d.useNewCustomer = el.dataset.mode === 'new';
+      const cid = el.dataset.cid;
+      d.cid = cid;
+      d.useNewCustomer = false;
+      const c = CUST[cid];
+      if (c?.pinPrefix && !d.pin) d.pin = `${c.pinPrefix}00`;
+      newOrderDrawer('__redraw');
+    },
+    // "+ Add as new customer" button from the empty-state when the search
+    // has no matches. Carries the query across as a prefill — if it looks
+    // like a phone number, into Phone; otherwise into Name.
+    orderCustAddNew: (el) => {
+      const d = getDraftO(); if (!d) return;
+      const query = String(el.dataset.query || '').trim();
+      const isPhone = el.dataset.isphone === '1';
+      d.useNewCustomer = true;
+      d.cid = '';
+      d.newCustomer = d.newCustomer || { name: '', phone: '', city: '' };
+      if (isPhone) d.newCustomer.phone = query;
+      else d.newCustomer.name = query;
+      newOrderDrawer('__redraw');
+    },
+    // "Change" button on the selected-customer chip — drops the pick so
+    // the admin can search again.
+    orderCustClear: () => {
+      const d = getDraftO(); if (!d) return;
+      d.cid = '';
+      d.useNewCustomer = false;
+      newOrderDrawer('__redraw');
+    },
+    // "Search existing customers instead" link from the new-customer
+    // form — flips back to search mode without dropping typed details.
+    orderCustSearchAgain: () => {
+      const d = getDraftO(); if (!d) return;
+      d.useNewCustomer = false;
       newOrderDrawer('__redraw');
     },
     addOrderLine: () => {
@@ -1193,6 +1286,13 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         if (!(Number(it.price) >= 0)) return fail(`Line ${i + 1}: unit price must be zero or more.`);
       }
       if (d.pin && !/^\d{6}$/.test(d.pin)) return fail('Pincode must be 6 digits.');
+      // GSTIN is optional, but if provided it must match the Indian 15-char
+      // format so the invoice doesn't print garbage under "Billed to".
+      const gstin = String(d.billingGstin || '').trim().toUpperCase();
+      if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}$/.test(gstin)) {
+        return fail('GSTIN must be 15 characters in the Indian format (e.g. 29ABCDE1234F1Z5), or leave it blank.');
+      }
+      d.billingGstin = gstin;
 
       const sub = d.items.reduce((a, it) => a + Number(it.price) * Number(it.qty), 0);
       const discount = Math.max(0, Number(d.discount) || 0);
@@ -1233,6 +1333,9 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         source: d.source || 'Manual entry',
         promised: promisedIso,
         deliveredAt: null,
+        billingGstin: String(d.billingGstin || '').trim(),
+        billingName: String(d.billingName || '').trim(),
+        billingAddress: String(d.billingAddress || '').trim(),
       };
 
       // POS: which pieces were scanned at the till. Each line that carries
@@ -1269,17 +1372,6 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
           if (!c.orders.includes(row.id)) c.orders.push(row.id);
         }
         computeCRM();
-        let invoiceMsg = '';
-        if (d.generateInvoice) {
-          try {
-            const withInv = await api.orders.generateInvoice(row.id);
-            Object.assign(row, withInv);
-            row.id = withInv._id || row.id;
-            invoiceMsg = row.invoice ? ` Invoice ${row.invoice} issued.` : '';
-          } catch (ivErr) {
-            invoiceMsg = ` Order created, but invoice could not be issued: ${ivErr.message}`;
-          }
-        }
         // Hand the order over at the counter. api.orders.ship:
         //   - transitions pre-reserved pieces Reserved → Packed → Sold
         //   - stamps shippedAt + deliveredAt on the order
@@ -1303,7 +1395,7 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         }
         resetDraftO();
         closeDrawer();
-        toast(`Order ${row.id} created.${invoiceMsg}${piecesMsg}`);
+        toast(`Order ${row.id} created.${piecesMsg}`);
         renderPage();
         renderNav();
         // Walk-in orders without scanned pieces (phone/WhatsApp walk-ins)
@@ -3057,16 +3149,13 @@ export function handleScan(raw, { navigate, renderPage, renderNav, source }) {
     const result = appendPieceToPosDraft(piece);
     if (!result.ok) { beep(false); toast(result.reason); return; }
     beep(true); toast(`Added ${result.p.name}, ${result.v.colour}.`);
-    // First scan pops the New Order drawer open with the saree pre-filled;
-    // subsequent scans redraw it in place so the staff sees the growing
-    // bill alongside the (still empty) customer fields.
-    newOrderDrawer('__redraw');
-    // Always hand focus back to the POS scan box so the next beep-scan
-    // lands there instead of the drawer's close button or document body —
-    // otherwise subsequent scans fall through to the generic entity-opener
-    // and pop the piece-detail drawer on top.
-    setTimeout(() => document.getElementById('posScan')?.focus(), 50);
+    // Each scan just appends the piece to the till and re-renders the POS
+    // page so the item appears in the running list. The New Order drawer
+    // only opens when staff press "Finish sale" (posCheckout), so the scan
+    // box keeps focus and successive scans land there without competing
+    // with the drawer's internal focus traps.
     renderPage?.();
+    setTimeout(() => document.getElementById('posScan')?.focus(), 50);
     return;
   }
 

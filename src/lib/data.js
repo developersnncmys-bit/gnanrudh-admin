@@ -338,7 +338,13 @@ function makeEnsurer(name, fetchFn, applyFn) {
     return promise;
   };
   const invalidate = () => { loadedAt = 0; promise = null; };
-  return { ensure, invalidate };
+  // True once the slice has been fetched at least once this session (even
+  // if the resolved list was empty). Callers use this to decide between
+  // rendering a loader and rendering the empty-state. We intentionally
+  // return true after a 403 too (loadedAt is stamped on 403) so a page
+  // the user can't read isn't stuck on a spinner forever.
+  const isLoaded = () => loadedAt > 0;
+  return { ensure, invalidate, isLoaded };
 }
 
 const _orders = makeEnsurer('orders', () => api.orders.list(), (d) => { refill(orders, d.map(norm)); rebuildIndexes(); });
@@ -403,6 +409,32 @@ export function ensureSlicesForPage(pageKey) {
   const slices = SLICES_BY_PAGE[pageKey];
   if (!slices || !slices.length) return Promise.resolve();
   return Promise.all(slices.map((s) => ENSURERS[s]?.() ?? Promise.resolve()));
+}
+
+// Per-slice "has at least one fetch landed" checks. Used by isPageReady
+// below to decide whether a route can render its real content or should
+// show the loader. Pages whose slices list is empty (storefront, settings,
+// categories, etc.) are always ready — their data is in bootstrap().
+const LOADED_CHECKS = {
+  orders: () => _orders.isLoaded(),
+  products: () => _products.isLoaded(),
+  customers: () => _customers.isLoaded(),
+  pieces: () => _pieces.isLoaded(),
+  returns: () => _returns.isLoaded(),
+  shipping: () => _shipping.isLoaded(),
+  reviews: () => _reviews.isLoaded(),
+  coupons: () => _coupons.isLoaded(),
+  journal: () => _journal.isLoaded(),
+};
+
+// True when every lazy slice the given page depends on has been fetched at
+// least once. App.jsx uses this to render a loader instead of calling the
+// PAGES.* renderer against empty arrays (which paints a false "Nothing
+// here" empty state during the first visit to a page).
+export function isPageReady(pageKey) {
+  const slices = SLICES_BY_PAGE[pageKey];
+  if (!slices || !slices.length) return true;
+  return slices.every((s) => (LOADED_CHECKS[s] ? LOADED_CHECKS[s]() : true));
 }
 
 /* Reload a single collection after a write; used after bulk ops where

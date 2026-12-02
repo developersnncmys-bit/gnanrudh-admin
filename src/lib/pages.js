@@ -631,6 +631,7 @@ PAGES.storefront = () => `<div class="page-head"><div><h1 class="h1">Storefront 
       ${[
         { slot: 'bridal', label: 'The Bridal Edit (homepage)' },
         { slot: 'about', label: 'About page hero' },
+        { slot: 'story', label: 'Homepage story block (full-bleed background behind the brand story)' },
       ].map((meta) => {
         const b = HOME_BANNERS.find((x) => x.slot === meta.slot) || { slot: meta.slot, image: '', eyebrow: '', title: '', description: '' };
         return `<div style="border:1px solid var(--line);padding:16px;display:grid;gap:12px">
@@ -813,12 +814,16 @@ PAGES.reports = () => {
     website: inPeriod.filter(isWebsiteOrder).length,
     store: inPeriod.filter(isStoreOrder).length,
     inventory: inventoryRows().length,
+    // GST register counts paid orders only — unpaid orders don't yet carry
+    // a tax-invoice-worthy transaction the accountant would file.
+    gst: inPeriod.filter(paid).length,
   };
   const TABS = [
     ['payments', 'Payments'],
     ['website', 'Website orders'],
     ['store', 'Store orders'],
     ['inventory', 'Inventory'],
+    ['gst', 'GST'],
   ];
   const tabs = `<div class="tabs" role="tablist">${TABS.map(([id, l]) => `<button type="button" role="tab" class="tab" aria-selected="${reportsTab === id}" data-act="reportsTab" data-v="${id}">${esc(l)}<span class="n">${nf.format(tabCounts[id])}</span></button>`).join('')}</div>`;
 
@@ -934,9 +939,90 @@ PAGES.reports = () => {
     })()}`;
   };
 
+  // ── GST register ────────────────────────────────────────────────────
+  // Filing-ready view of every taxable transaction in the period. Only
+  // paid orders contribute (unpaid orders haven't crystallised a tax
+  // event yet). Split by slab (5 / 12 / 18%) for the summary, and by
+  // intra- vs inter-state for CGST/SGST vs IGST. The per-order register
+  // is the row-level artefact an accountant pulls into GSTR-1.
+  const gstBody = () => {
+    const paidOrders = inPeriod.filter(paid).sort((a, b) => new Date(b.placed) - new Date(a.placed));
+    // Precompute each paid order's gst breakdown once — gstLines does a
+    // per-item scan so we don't want to repeat it on every render path.
+    const rows = paidOrders.map((o) => {
+      const g = gstLines(o);
+      // Slab-level split: each item contributes to its own HSN/price-based
+      // slab. Mirrors how the invoice renders tax lines.
+      const scale = o.sub ? o.total / o.sub : 1;
+      const slabs = {};
+      (o.items || []).forEach((it) => {
+        const p = PROD[it.pid]; if (!p) return;
+        const slab = Number(p.gst) || 0;
+        const gross = (Number(it.price) + (it.stitch ? it.stitch.price : 0)) * scale;
+        const taxable = gross / (1 + slab / 100);
+        const tax = gross - taxable;
+        if (!slabs[slab]) slabs[slab] = { taxable: 0, tax: 0 };
+        slabs[slab].taxable += taxable;
+        slabs[slab].tax += tax;
+      });
+      return { o, g, slabs };
+    });
+    const totalTaxable = rows.reduce((a, r) => a + r.g.taxable, 0);
+    const totalTax = rows.reduce((a, r) => a + r.g.tax, 0);
+    const intraRows = rows.filter((r) => r.g.intra);
+    const interRows = rows.filter((r) => !r.g.intra);
+    const cgstTotal = intraRows.reduce((a, r) => a + r.g.tax / 2, 0);
+    const sgstTotal = cgstTotal;
+    const igstTotal = interRows.reduce((a, r) => a + r.g.tax, 0);
+    const b2bRows = rows.filter((r) => String(r.o.billingGstin || '').trim());
+    const b2bTotal = b2bRows.reduce((a, r) => a + r.g.taxable, 0);
+    // Slab aggregate across every row — "5%: 42 orders, ₹X taxable, ₹Y tax".
+    const bySlab = {};
+    rows.forEach((r) => {
+      Object.entries(r.slabs).forEach(([slab, v]) => {
+        const key = `${slab}%`;
+        if (!bySlab[key]) bySlab[key] = { taxable: 0, tax: 0, orders: 0 };
+        bySlab[key].taxable += v.taxable;
+        bySlab[key].tax += v.tax;
+      });
+      // Count orders per slab once per order (not once per line) using the
+      // set of slabs that line appeared on.
+      Object.keys(r.slabs).forEach((slab) => { bySlab[`${slab}%`].orders += 1; });
+    });
+
+    return `<div class="kpis">
+      ${kpi('Taxable value', inrS(totalTaxable), `<span class="faint">${plural(rows.length, 'paid order')}, ${periodLabel}</span>`)}
+      ${kpi('GST collected', inrS(totalTax), `<span class="faint">CGST ${inrS(cgstTotal)} · SGST ${inrS(sgstTotal)} · IGST ${inrS(igstTotal)}</span>`)}
+      ${kpi('B2B invoices', nf.format(b2bRows.length), `<span class="faint">${inrS(b2bTotal)} to GSTIN-registered buyers</span>`)}
+      ${kpi('Intra-state share', totalTax ? `${Math.round(((cgstTotal + sgstTotal) / totalTax) * 100)}%` : '—', `<span class="faint">rest billed as IGST</span>`)}
+    </div>
+    <section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">GST by slab, ${esc(periodLabel)}</h2><p>Taxable value and tax collected at each HSN-driven rate. Matches GSTR-1 rate-wise reporting.</p></div>${exportBtn('gst-by-slab')}</div>
+      <div class="scroll" style="margin-top:12px"><table class="t"><thead><tr><th><span>Slab</span></th><th class="r"><span>Orders</span></th><th class="r"><span>Taxable value</span></th><th class="r"><span>Tax</span></th></tr></thead><tbody>
+      ${Object.keys(bySlab).length
+        ? Object.entries(bySlab).sort((a, b) => Number(a[0]) - Number(b[0])).map(([slab, v]) => `<tr><td><b>${esc(slab)}</b></td><td class="r">${nf.format(v.orders)}</td><td class="r">${inr(v.taxable)}</td><td class="r strong">${inr(v.tax)}</td></tr>`).join('')
+        : emptyRow(4)}
+      </tbody></table></div></section>
+    ${(() => {
+      const pg = paginate(rows, 'gst');
+      return `<section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">GST register, ${esc(periodLabel)}</h2><p>One row per paid order — hand this to your accountant for GSTR-1 filing. Invoice numbers only appear once the admin has generated them.</p></div>${exportBtn('gst')}</div>
+      <div class="scroll" style="margin-top:12px"><table class="t" style="min-width:1100px"><thead><tr><th><span>Date</span></th><th><span>Order</span></th><th><span>Invoice</span></th><th><span>Customer</span></th><th><span>GSTIN</span></th><th><span>Place of supply</span></th><th class="r"><span>Taxable</span></th><th class="r"><span>CGST</span></th><th class="r"><span>SGST</span></th><th class="r"><span>IGST</span></th><th class="r"><span>Total</span></th></tr></thead><tbody>
+      ${pg.pageRows.length
+        ? pg.pageRows.map(({ o, g }) => {
+          const c = CUST[o.cid] || { name: 'Guest' };
+          const cgst = g.intra ? g.tax / 2 : 0;
+          const sgst = cgst;
+          const igst = g.intra ? 0 : g.tax;
+          return `<tr class="click" data-open="order:${o.id}"><td>${esc(dtF.format(new Date(o.placed)))}</td><td><b>${esc(o.id)}</b></td><td>${esc(o.invoice || '—')}</td><td>${esc(c.name)}${o.billingName ? `<span class="sub">${esc(o.billingName)}</span>` : ''}</td><td><span class="small">${esc(o.billingGstin || '—')}</span></td><td>${esc(g.place || '—')}</td><td class="r">${inr(g.taxable)}</td><td class="r">${cgst ? inr(cgst) : '<span class="faint">—</span>'}</td><td class="r">${sgst ? inr(sgst) : '<span class="faint">—</span>'}</td><td class="r">${igst ? inr(igst) : '<span class="faint">—</span>'}</td><td class="r strong">${inr(o.total)}</td></tr>`;
+        }).join('')
+        : emptyRow(11)}
+      </tbody></table></div>${pg.pager}</section>`;
+    })()}`;
+  };
+
   const body = reportsTab === 'website' ? ordersBody(isWebsiteOrder, 'Website orders', 'Orders placed directly on houseofgnanrudh.com and paid through Razorpay or COD.')
     : reportsTab === 'store' ? ordersBody(isStoreOrder, 'Store orders', STORE_SOURCES_NOTE)
     : reportsTab === 'inventory' ? inventoryBody()
+    : reportsTab === 'gst' ? gstBody()
     : paymentsBody();
 
   return `<div class="page-head"><div><h1 class="h1">Reports</h1><p class="lede">Payments received, orders split by channel, and a live inventory snapshot. Export any view to CSV for your accountant or spreadsheet.</p></div>${rangeSeg}</div>
@@ -1459,15 +1545,18 @@ PAGES.pos = () => {
     </tr>`;
   };
   const panel = (title, desc, body) => `<section class="panel"><div class="panel-head"><div><h2 class="h2">${esc(title)}</h2>${desc ? `<p>${esc(desc)}</p>` : ''}</div></div><div class="panel-body">${body}</div></section>`;
-  return `<div class="page-head"><div><h1 class="h1">In-store sale</h1><p class="lede">Scan a saree's barcode to add it to the till. Scan more sarees to build a single bill, then press Finish sale to enter the customer and confirm payment.</p></div>
-      <div style="display:flex;gap:8px">${items.length ? `<button type="button" class="btn btn-sec" data-act="posClear">Clear till</button><button type="button" class="btn btn-pri" data-act="posCheckout">${icon('plus')}Finish sale (${nf.format(items.length)})</button>` : ''}</div></div>
+  return `<div class="page-head"><div><h1 class="h1">In-store sale</h1><p class="lede">Scan a saree's barcode to add it to the till. Scan more sarees to build a single bill, then press Finish sale to enter the customer and confirm payment.</p></div></div>
     <div class="grid g-main">
       <section class="panel">
         <div class="panel-head"><div><h2 class="h2">Till</h2><p>Each scan adds the exact piece to the bill. Put the saree in the carry bag once scanned — the piece is reserved for this sale and will be marked Sold when you save.</p></div></div>
         <div class="panel-body">
           <div class="scan-box"><span class="scan-ico" aria-hidden="true">${icon('barcode', 22)}</span><input class="ctl" id="posScan" data-scan="pos" autocomplete="off" spellcheck="false" placeholder="Scan the saree's barcode" aria-label="POS scan box" autofocus></div>
           ${items.length ? `<div class="scroll" style="margin-top:14px;border:1px solid var(--line);border-radius:var(--r-md)"><table class="t"><thead><tr><th><span style="padding-left:0">Item</span></th><th class="r"><span>Line total</span></th><th></th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>
-          <dl class="sum" style="margin-top:14px"><dt class="tot">Running total, incl. GST</dt><dd class="tot">${inr(sub)}</dd></dl>` : '<p class="empty" style="padding:28px 0;margin:0"><strong>Till is empty</strong>Scan a saree to start.</p>'}
+          <dl class="sum" style="margin-top:14px"><dt class="tot">Running total, incl. GST</dt><dd class="tot">${inr(sub)}</dd></dl>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+            <button type="button" class="btn btn-sec" data-act="posClear">Clear till</button>
+            <button type="button" class="btn btn-pri" data-act="posCheckout">${icon('plus')}Finish sale (${nf.format(items.length)})</button>
+          </div>` : '<p class="empty" style="padding:28px 0;margin:0"><strong>Till is empty</strong>Scan a saree to start.</p>'}
         </div>
       </section>
       ${panel('How this works', '', '<ol style="margin:0;padding-left:20px;line-height:1.55"><li style="margin-bottom:8px">Scan every saree the customer is buying.</li><li style="margin-bottom:8px">Press <b>Finish sale</b> — the New order drawer opens with the sarees pre-filled.</li><li style="margin-bottom:8px">Type the customer\'s name and phone, pick the payment method (Cash, Card, UPI), then press <b>Create order</b>.</li><li>Pieces are marked Sold and the order lands in Orders as a Delivered Walk-in.</li></ol>')}

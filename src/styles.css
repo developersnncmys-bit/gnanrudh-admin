@@ -864,3 +864,38 @@ table.heat { width: 100%; min-width: 640px; border-collapse: separate; border-sp
     page-break-after: auto !important;
   }
 }
+
+/* Full-page loader shown while the current route's lazy-loaded data
+   slices (orders, pieces, customers, etc.) are still in flight. Replaces
+   the old plain-text "Loading data from the server…" with a centered
+   spinner so pages like Barcodes don't render a false "Nothing here"
+   state during the first visit. */
+.page-loader {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  min-height: 60vh;
+  padding: 48px 20px;
+  text-align: center;
+}
+.page-spinner {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 3px solid var(--line, #e6e3dc);
+  border-top-color: var(--pri, #012d20);
+  animation: pageSpinnerSpin 0.9s linear infinite;
+}
+.page-loader-msg {
+  margin: 0;
+  color: var(--ink-2, #6b645a);
+  font-size: 0.95rem;
+}
+@keyframes pageSpinnerSpin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-spinner { animation-duration: 2s; }
+}

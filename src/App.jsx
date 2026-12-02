@@ -10,7 +10,7 @@ import { buildActions, openPalette, renderPalette, choosePalette, CHECK_ACTS, to
 import { installGlobalScanner } from './lib/scanner.js';
 import { LV } from './lib/renderers.js';
 import { debounce, esc, iso, TODAY, validateRequiredIn } from './lib/utils.js';
-import { SETTINGS, notifications, CAT, journal, PAGES_CMS, OCCASIONS_FULL, PRICE_RANGES, HERO_SLIDES, HOME_BANNERS, NAV, bootstrap, refresh, ensureSlicesForPage } from './lib/data.js';
+import { SETTINGS, notifications, CAT, journal, PAGES_CMS, OCCASIONS_FULL, PRICE_RANGES, HERO_SLIDES, HOME_BANNERS, NAV, bootstrap, refresh, ensureSlicesForPage, isPageReady } from './lib/data.js';
 import { api, auth, onAuthExpired } from './lib/api.js';
 import { setCurrentUser, NAV_PERM, can } from './lib/permissions.js';
 import LoginPage from './components/LoginPage.jsx';
@@ -625,7 +625,14 @@ function App() {
     pop.style.left = `${Math.max(8, r.right - 352)}px`;
   }, []);
 
-  const pageHtml = bootState.status === 'ready' && PAGES[route] ? PAGES[route]() : '';
+  // Wait for every lazy slice the current page needs before calling its
+  // renderer. Previously, navigating to a route whose slices hadn't been
+  // fetched yet (first visit to Barcodes, Orders, etc.) would render the
+  // PAGE template against empty arrays, painting a misleading "Nothing
+  // here" / "0 colours" empty state while data was still in flight. Now
+  // we render a spinner until the slices land, and then rerender.
+  const slicesReady = bootState.status === 'ready' && isPageReady(route);
+  const pageHtml = slicesReady && PAGES[route] ? PAGES[route]() : '';
 
   if (!signedIn) {
     return <LoginPage onSignedIn={() => setSignedIn(true)} />;
@@ -638,7 +645,7 @@ function App() {
         <div className="main">
           <TopBar me={me} onMenu={() => setSideOpen((v) => !v)} onSearch={openPalette} onBell={onBell} onSignOut={signOut} />
           {bootState.status === 'loading' ? (
-            <main className="content"><p className="lede">Loading data from the server…</p></main>
+            <main className="content"><div className="page-loader"><div className="page-spinner" aria-hidden="true"></div><p className="page-loader-msg">Loading data from the server…</p></div></main>
           ) : bootState.status === 'error' ? (
             <main className="content">
               <h1 className="h1">Could not reach the API</h1>
@@ -648,6 +655,8 @@ function App() {
                 then refresh.
               </p>
             </main>
+          ) : !slicesReady ? (
+            <main className="content"><div className="page-loader"><div className="page-spinner" aria-hidden="true"></div><p className="page-loader-msg">Loading…</p></div></main>
           ) : (
             <main
               className="content"

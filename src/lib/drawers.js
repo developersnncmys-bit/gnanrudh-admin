@@ -160,8 +160,14 @@ export function orderDrawer(id) {
 /* ---------- NEW MANUAL ORDER ---------- */
 // Admin-entered order — bypasses the storefront checkout. Lets staff record
 // phone/WhatsApp/in-person sales with existing customers and catalogue items.
-const PAY_METHODS = ['UPI', 'Card', 'Netbanking', 'Wallet', 'EMI', 'Cash on delivery', 'Bank transfer', 'Cash'];
-const PAY_STATUSES = ['Paid', 'Pending', 'COD pending', 'COD collected'];
+// COD and Bank transfer are deliberately excluded from the manual-order
+// drawer — staff only record in-store / phone / WhatsApp / walk-in sales
+// here, all of which collect payment at the counter (UPI / Card / Wallet
+// / EMI / Cash). COD orders flow in through the storefront checkout
+// instead; Bank transfer isn't an accepted settlement method for in-store
+// sales.
+const PAY_METHODS = ['UPI', 'Card', 'Netbanking', 'Wallet', 'EMI', 'Cash'];
+const PAY_STATUSES = ['Paid', 'Pending'];
 const ORDER_STATUSES = ['Payment pending', 'Label generated', 'In transit', 'Delivered'];
 const ORDER_SOURCES = ['Manual entry', 'Phone', 'WhatsApp', 'Walk-in', 'Instagram'];
 
@@ -175,19 +181,34 @@ function blankOrderDraft() {
     shipping: 0,
     pin: c ? (c.pinPrefix ? `${c.pinPrefix}00` : '') : '',
     source: 'Manual entry',
-    status: 'Payment pending',
+    // Manual / in-store orders are recorded at the counter with the piece
+    // already handed over, so there's no fulfilment stage ahead — the
+    // order lands as 'Delivered' from the start. The field is locked in
+    // the drawer UI so staff can't accidentally flip it back.
+    status: 'Delivered',
     payment: { method: 'UPI', status: 'Pending', rzp: '' },
     generateInvoice: false,
-    // Walk-in / phone customers who aren't in the CRM yet. When
-    // `useNewCustomer` is true, the save action creates the customer
-    // first, then uses its new id for the order. `cid` is ignored in
-    // that mode.
+    // The drawer opens in search mode so a repeat customer gets attached
+    // to their existing CRM record instead of spawning a duplicate. The
+    // admin flips to "+ Add new customer" from the empty-state button
+    // only when the search turns up nothing. A fresh database with zero
+    // customers short-circuits straight into the new-customer form so
+    // the first-ever sale isn't blocked on an empty search.
     useNewCustomer: !customers.length,
     newCustomer: { name: '', phone: '', city: '' },
+    // Combobox query — survives drawer redraws (which fire when the
+    // admin switches into "+ Add new customer" or picks a match) so the
+    // typed text isn't lost.
+    custSearch: '',
+    // Optional B2B billing capture. When GSTIN is filled the tax invoice
+    // flips to "Registered" and prints these three fields under "Billed to"
+    // so the buyer can claim input tax credit. Leave blank for a B2C
+    // invoice. Admin can also edit these later from the order drawer.
+    billingGstin: '',
+    billingName: '',
+    billingAddress: '',
   };
 }
-
-const paidLike = (status) => status === 'Paid' || status === 'COD collected';
 
 export let draftO = null;
 export const getDraftO = () => draftO;
@@ -211,6 +232,9 @@ export function startPosDraft() {
     generateInvoice: false,
     useNewCustomer: true,
     newCustomer: { name: '', phone: '', city: '' },
+    billingGstin: '',
+    billingName: '',
+    billingAddress: '',
   };
   return draftO;
 }
@@ -257,11 +281,10 @@ function orderWeight(d) {
 
 function recalcOrderTotals() {
   const d = draftO; if (!d) return;
-  const { sub, discount, shipping, total } = orderTotals(d);
+  const { sub, discount, total } = orderTotals(d);
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
   set('no-sub', inr(sub));
   set('no-disc', `− ${inr(discount)}`);
-  set('no-ship', shipping ? inr(shipping) : 'Free');
   set('no-total', inr(total));
 }
 
@@ -271,11 +294,40 @@ export function newOrderDrawer(mode) {
   const t = orderTotals(d);
   const weight = orderWeight(d);
 
-  const custOpts = customers
-    .slice()
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((c) => `<option value="${esc(c.id)}"${c.id === d.cid ? ' selected' : ''}>${esc(c.name)} — ${esc(c.phone || c.email || c.city || c.id)}</option>`)
-    .join('');
+  // Combobox search over the customer directory. Matches on name OR phone
+  // (digits-only normalisation so "+91 98765 43210" matches "9876543210").
+  // Cap at 6 results so the drawer stays scannable; the admin palette
+  // (Ctrl+K) is the full-fat search for anything deeper. This builder is
+  // called both at drawer-render time AND from the input's `oninput`
+  // handler — the oninput path updates only the results panel innerHTML,
+  // not the whole drawer, so the <input> element stays alive and typing
+  // doesn't drop characters.
+  const buildCustResultsHtml = (rawQuery) => {
+    const q = String(rawQuery || '').trim();
+    const qL = q.toLowerCase();
+    const qD = q.replace(/\D/g, '');
+    const list = q.length === 0
+      ? []
+      : customers
+          .filter((c) => {
+            const name = String(c.name || '').toLowerCase();
+            const phone = String(c.phone || '').replace(/\D/g, '');
+            if (name.includes(qL)) return true;
+            if (qD.length >= 3 && phone.includes(qD)) return true;
+            return false;
+          })
+          .slice(0, 6);
+    const looksLikePhone = qD.length >= 7;
+    if (q.length === 0) {
+      return '<p class="small muted" style="margin:0">Start typing a name or phone number to find a customer. If they&apos;re not in the system yet, you can add them.</p>';
+    }
+    if (list.length) {
+      return `<ul class="list" style="margin:0;padding:0;list-style:none;border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden">${list.map((c) => `<li><button type="button" class="link" data-act="orderCustPick" data-cid="${esc(c.id)}" style="display:flex;width:100%;padding:10px 12px;border:0;background:transparent;text-align:left;cursor:pointer;gap:10px;align-items:center" onmouseover="this.style.background='var(--tint,#f5f3ee)'" onmouseout="this.style.background='transparent'"><span style="flex:1"><strong>${esc(c.name)}</strong><span class="sub">${esc([c.phone, c.city].filter(Boolean).join(' · ') || 'No contact on file')}</span></span><span class="small muted">Select</span></button></li>`).join('')}</ul>`;
+    }
+    return `<div style="padding:12px;border:1px dashed var(--line);border-radius:var(--r-md);display:flex;align-items:center;justify-content:space-between;gap:10px"><span class="small"><strong>No customer matches "${esc(q)}"</strong><span class="sub">Add them as a new customer to continue.</span></span><button type="button" class="btn btn-pri btn-sm" data-act="orderCustAddNew" data-query="${esc(q)}" data-isphone="${looksLikePhone ? '1' : '0'}">${icon('plus')}Add as new customer</button></div>`;
+  };
+  const query = String(d.custSearch || '').trim();
+  const picked = !d.useNewCustomer && d.cid ? CUST[d.cid] : null;
 
   // Options for the per-row Product select. Honors the row-local filters
   // `cat` (category id) and `q` (text search against name / weave / sku)
@@ -321,8 +373,18 @@ export function newOrderDrawer(mode) {
     const lineTotal = (Number(it.price) || 0) * (Number(it.qty) || 1);
     const filterCat = it._cat || '';
     const filterQ = it._q || '';
-    return `<tr>
-      <td style="min-width:260px">
+    // Lines added by the POS scanner carry a `piece` code tying them to a
+    // specific physical saree. The product + variant are already pinned to
+    // that barcode — showing editable Category / Search / Product dropdowns
+    // here would let staff accidentally re-point the line to a different
+    // product while still shipping the scanned piece. Render a fixed label
+    // instead. Qty and Unit price stay editable so staff can discount.
+    const v = p?.variants?.find((x) => x.id === it.vid);
+    const scannedCell = p ? `<div style="min-width:220px">
+        <div class="strong">${esc(p.name)}</div>
+        <div class="small muted" style="margin-top:2px">${esc(v?.colour || 'variant removed')}${v?.sku ? ` · ${esc(v.sku)}` : ''} · piece ${esc(it.piece)}</div>
+      </div>` : `<div class="small muted">Piece ${esc(it.piece)} — product missing from catalogue</div>`;
+    const pickerCell = `<div style="min-width:260px">
         <div style="display:flex;gap:4px;margin-bottom:4px">
           <select class="ctl" data-no-cat data-i="${i}" style="flex:1;min-width:0" aria-label="Filter by category">
             <option value="">All categories</option>
@@ -331,8 +393,13 @@ export function newOrderDrawer(mode) {
           <input class="ctl" data-no-q data-i="${i}" placeholder="Search" value="${esc(filterQ)}" style="flex:1;min-width:0" aria-label="Search products">
         </div>
         <select class="ctl" data-no-pid data-i="${i}">${!it.pid ? '<option value="">— Choose product —</option>' : ''}${prodOpts(it.pid, filterCat, filterQ)}</select>
-      </td>
-      <td><select class="ctl" data-no-vid data-i="${i}"${p ? '' : ' disabled'}>${variantOpts(it.pid, it.vid)}</select></td>
+      </div>`;
+    const variantCell = it.piece
+      ? `<span class="small">${esc(v?.colour || '—')}${v?.size ? `, size ${v.size}` : ''}</span>`
+      : `<select class="ctl" data-no-vid data-i="${i}"${p ? '' : ' disabled'}>${variantOpts(it.pid, it.vid)}</select>`;
+    return `<tr>
+      <td>${it.piece ? scannedCell : pickerCell}</td>
+      <td>${variantCell}</td>
       <td><input class="ctl" type="number" min="1" step="1" style="width:72px" value="${esc(it.qty)}" data-no-qty data-i="${i}"></td>
       <td><input class="ctl" type="number" min="0" step="1" style="width:120px" value="${esc(it.price)}" data-no-price data-i="${i}"></td>
       <td class="r"><span class="strong">${inr(lineTotal)}</span></td>
@@ -345,19 +412,36 @@ export function newOrderDrawer(mode) {
   openDrawer(`<div class="d-head"><div class="grow"><h2 class="d-title" id="dTitle">New order</h2><p class="small muted" style="margin:4px 0 0">Manually record an order from phone, WhatsApp or walk-in. Pick an existing customer or add a new one on the fly.</p></div><button type="button" class="btn btn-ghost btn-icon" data-act="closeDrawer" aria-label="Close">${icon('x', 18)}</button></div>
     <div class="d-body">
       <div class="d-sec"><h3>Customer and delivery</h3>
-        <div class="seg" role="group" aria-label="Customer source" style="margin-bottom:12px">
-          <button type="button" data-act="orderCustMode" data-mode="existing" aria-pressed="${!d.useNewCustomer}"${customers.length ? '' : ' disabled title="No customers yet"'}>Existing customer</button>
-          <button type="button" data-act="orderCustMode" data-mode="new" aria-pressed="${d.useNewCustomer}">+ New customer</button>
-        </div>
-        <div class="form-grid">
         ${d.useNewCustomer
-          ? `<div class="field"><label for="no-newname">Customer name</label><input class="ctl" id="no-newname" value="${esc(d.newCustomer?.name || '')}" placeholder="Full name" required></div>
-             <div class="field"><label for="no-newphone">Phone</label><input class="ctl" id="no-newphone" inputmode="tel" value="${esc(d.newCustomer?.phone || '')}" placeholder="10-digit mobile" required></div>
-             <div class="field span2"><label for="no-newcity">City (optional)</label><input class="ctl" id="no-newcity" value="${esc(d.newCustomer?.city || '')}" placeholder="For example: Bengaluru"></div>`
-          : `<div class="field span2"><label for="no-cust">Customer</label>${customers.length ? `<select class="ctl" id="no-cust">${custOpts}</select>` : '<input class="ctl" id="no-cust" disabled value="No customers available — switch to + New customer">'}</div>`}
-        <div class="field"><label for="no-pin">Delivery pincode</label><input class="ctl" id="no-pin" inputmode="numeric" maxlength="6" value="${esc(d.pin)}" placeholder="6 digits"></div>
-        <div class="field"><label for="no-src">Source</label>${sel('no-src', ORDER_SOURCES, d.source)}</div>
-      </div></div>
+          ? `<div class="form-grid" style="margin-bottom:12px">
+               <div class="field span2" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;background:var(--tint,#f5f3ee);border-radius:var(--r-md)">
+                 <span class="small"><strong>Adding a new customer.</strong> Fill in the details below.</span>
+                 <button type="button" class="btn btn-ghost btn-sm" data-act="orderCustSearchAgain">Search existing customers instead</button>
+               </div>
+               <div class="field"><label for="no-newname">Customer name</label><input class="ctl" id="no-newname" value="${esc(d.newCustomer?.name || '')}" placeholder="Full name" required></div>
+               <div class="field"><label for="no-newphone">Phone</label><input class="ctl" id="no-newphone" inputmode="tel" value="${esc(d.newCustomer?.phone || '')}" placeholder="10-digit mobile" required></div>
+               <div class="field span2"><label for="no-newcity">City (optional)</label><input class="ctl" id="no-newcity" value="${esc(d.newCustomer?.city || '')}" placeholder="For example: Bengaluru"></div>
+             </div>`
+          : picked
+            ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;margin-bottom:12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--tint,#faf7f2);text-align:left">
+                 <div style="min-width:0;flex:1;text-align:left">
+                   <div style="font-weight:600;color:var(--ink)">${esc(picked.name)}</div>
+                   <div class="small muted" style="margin-top:2px">${esc([picked.phone, picked.city].filter(Boolean).join(' · ') || 'No contact on file')}</div>
+                 </div>
+                 <button type="button" class="btn btn-sec btn-sm" data-act="orderCustClear" style="flex-shrink:0">Change</button>
+               </div>`
+            : `<div class="form-grid" style="margin-bottom:12px">
+                 <div class="field span2">
+                   <label for="no-custsearch">Find customer</label>
+                   <input class="ctl" id="no-custsearch" value="${esc(d.custSearch || '')}" placeholder="Search by name or phone number" autocomplete="off">
+                   <div id="no-custresults" style="margin-top:8px">${buildCustResultsHtml(query)}</div>
+                 </div>
+               </div>`}
+        <div class="form-grid">
+          <div class="field"><label for="no-pin">Delivery pincode</label><input class="ctl" id="no-pin" inputmode="numeric" maxlength="6" value="${esc(d.pin)}" placeholder="6 digits"></div>
+          <div class="field"><label for="no-src">Source</label>${sel('no-src', ORDER_SOURCES, d.source)}</div>
+        </div>
+      </div>
       <div class="d-sec"><h3>Items <button type="button" class="btn btn-sec btn-sm" data-act="addOrderLine"${products.length ? '' : ' disabled'}>${icon('plus')}Add item</button></h3>
         ${d.items.length ? `<div class="scroll" style="border:1px solid var(--line);border-radius:var(--r-md)"><table class="t"><thead><tr><th><span style="padding-left:0">Product</span></th><th><span>Variant</span></th><th><span>Qty</span></th><th><span>Unit price, ₹</span></th><th class="r"><span>Line total</span></th><th></th></tr></thead><tbody>${d.items.map(itemRow).join('')}</tbody></table></div>` : '<p class="small muted" style="margin:0">No items yet. Click “Add item” to start.</p>'}
       </div>
@@ -365,16 +449,21 @@ export function newOrderDrawer(mode) {
         <div class="field"><label for="no-method">Method</label>${sel('no-method', PAY_METHODS, d.payment.method)}</div>
         <div class="field"><label for="no-paystatus">Status</label>${sel('no-paystatus', PAY_STATUSES, d.payment.status)}</div>
         <div class="field span2"><label for="no-rzp">Razorpay payment ID (optional)</label><input class="ctl" id="no-rzp" value="${esc(d.payment.rzp)}" placeholder="pay_XXXXXXXXXXXX"></div>
-        <div class="field"><label for="no-status">Order status</label>${sel('no-status', ORDER_STATUSES, d.status)}</div>
+        <div class="field"><label for="no-status">Order status</label><input class="ctl" id="no-status" value="Delivered" disabled readonly aria-readonly="true" title="Manual / in-store orders are always Delivered — the piece is handed over at the counter."><span class="hint">Locked for manual / in-store orders — the piece is handed over at the counter.</span></div>
         <div class="field"><label for="no-coupon">Coupon code (optional)</label><input class="ctl" id="no-coupon" value="${esc(d.coupon)}"></div>
-        <div class="field"><label for="no-discount">Discount, ₹</label><input class="ctl" id="no-discount" type="number" min="0" step="1" value="${esc(d.discount)}"></div>
-        <div class="field"><label for="no-shipping">Shipping fee, ₹</label><input class="ctl" id="no-shipping" type="number" min="0" step="1" value="${esc(d.shipping)}"></div>
-        <div class="field span2"><label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="no-invoice" ${d.generateInvoice ? 'checked' : ''} ${paidLike(d.payment.status) ? '' : 'disabled'}><span>Generate tax invoice now${paidLike(d.payment.status) ? '' : ' <span class="faint">(only for Paid or COD collected)</span>'}</span></label><span class="hint">Assigns the next invoice number from your GST series. Requires seller details to be filled in on Settings.</span></div>
+        <div class="field span2"><label for="no-discount">Discount, ₹</label><input class="ctl" id="no-discount" type="number" min="0" step="1" value="${esc(d.discount)}"></div>
       </div></div>
+      <div class="d-sec"><h3>Customer GSTIN <span class="small faint">Optional — for B2B invoices</span></h3>
+        <p class="small muted" style="margin:0 0 10px">Fill this in if the shopper asked for a business invoice so they can claim input tax credit. Leave blank for a regular B2C invoice.</p>
+        <div class="form-grid">
+          <div class="field span2"><label for="no-bgstin">GSTIN</label><input class="ctl" id="no-bgstin" value="${esc(d.billingGstin || '')}" placeholder="15-char format, e.g. 29ABCDE1234F1Z5" maxlength="15"><span class="hint">Leave blank for B2C invoice.</span></div>
+          <div class="field span2"><label for="no-bname">Business name</label><input class="ctl" id="no-bname" value="${esc(d.billingName || '')}" placeholder="Registered business name"></div>
+          <div class="field span2"><label for="no-baddr">Billing address</label><textarea class="ctl" id="no-baddr" rows="2" placeholder="Registered business address">${esc(d.billingAddress || '')}</textarea></div>
+        </div>
+      </div>
       <div class="d-sec"><h3>Summary</h3><dl class="sum">
         <dt>Subtotal</dt><dd id="no-sub">${inr(t.sub)}</dd>
         <dt>Discount</dt><dd id="no-disc">− ${inr(t.discount)}</dd>
-        <dt>Shipping</dt><dd id="no-ship">${t.shipping ? inr(t.shipping) : 'Free'}</dd>
         <dt class="tot">Total, incl. GST</dt><dd class="tot" id="no-total">${inr(t.total)}</dd>
         <dt>Estimated packed weight</dt><dd>${nf.format(weight)} g</dd>
       </dl></div>
@@ -384,8 +473,18 @@ export function newOrderDrawer(mode) {
 
   const root = document.getElementById('drawer');
 
-  const cust = document.getElementById('no-cust');
-  if (cust) cust.onchange = () => { d.cid = cust.value; const c = CUST[cust.value]; if (c?.pinPrefix && !d.pin) { d.pin = `${c.pinPrefix}00`; const pinEl = document.getElementById('no-pin'); if (pinEl) pinEl.value = d.pin; } };
+  // Live customer search. We DO NOT re-render the whole drawer on input
+  // (that destroys the <input> element and drops characters). Instead we
+  // update only the results panel innerHTML so the input stays alive and
+  // focus / caret / IME composition keep working.
+  const searchEl = document.getElementById('no-custsearch');
+  if (searchEl) {
+    searchEl.oninput = () => {
+      d.custSearch = searchEl.value;
+      const panel = document.getElementById('no-custresults');
+      if (panel) panel.innerHTML = buildCustResultsHtml(d.custSearch);
+    };
+  }
 
   // Bind the inline new-customer inputs when visible.
   const bindNew = (id, path) => {
@@ -410,37 +509,27 @@ export function newOrderDrawer(mode) {
     el.onchange = el.oninput;
   };
   bindText('no-pin', 'pin');
-  // Source drives the default order status: Walk-in means the customer is
-  // at the counter and the piece is about to be scanned at the packing
-  // bench, so the order needs to be "Label generated" to appear on the
-  // bench and accept scans. Other sources (Phone, WhatsApp, Instagram,
-  // Manual entry) keep the current status — they're often still awaiting
-  // payment confirmation, which the admin resolves before dispatch.
+  // Source is a plain label on manual orders now — every source (Walk-in /
+  // Phone / WhatsApp / Instagram / Manual entry) lands as Delivered since
+  // the piece is handed over at the counter. The previous Walk-in → Label
+  // generated auto-flip is gone with the status lock above.
   const srcEl = document.getElementById('no-src');
-  if (srcEl) srcEl.onchange = () => {
-    d.source = srcEl.value;
-    if (d.source === 'Walk-in' && d.status !== 'Label generated') {
-      d.status = 'Label generated';
-      newOrderDrawer('__redraw');
-    }
-  };
-  bindText('no-status', 'status');
+  if (srcEl) srcEl.onchange = () => { d.source = srcEl.value; };
+  // Order status field is disabled / readonly in the markup above; no
+  // bindText — the draft's `status` stays at the Delivered default from
+  // blankOrderDraft() regardless of what the browser forwards.
   bindText('no-coupon', 'coupon');
   bindText('no-discount', 'discount');
-  bindText('no-shipping', 'shipping');
   bindText('no-method', 'payment.method');
   bindText('no-rzp', 'payment.rzp');
+  bindText('no-bgstin', 'billingGstin');
+  bindText('no-bname', 'billingName');
+  bindText('no-baddr', 'billingAddress');
 
   const payStatus = document.getElementById('no-paystatus');
   if (payStatus) payStatus.onchange = () => {
     d.payment.status = payStatus.value;
-    // Default the invoice checkbox on when flipping to a paid-like status, off otherwise.
-    d.generateInvoice = paidLike(d.payment.status);
-    newOrderDrawer('__redraw');
   };
-
-  const invChk = document.getElementById('no-invoice');
-  if (invChk) invChk.onchange = () => { d.generateInvoice = invChk.checked; };
 
   // Live-bind the per-line inputs. Product change triggers a redraw (variant list changes).
   root.querySelectorAll('[data-no-pid]').forEach((el) => {
