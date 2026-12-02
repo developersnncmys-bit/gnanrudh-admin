@@ -69,7 +69,19 @@ export function gstLines(o) {
   // admin has since deleted. Either one previously threw and killed the
   // order drawer render — match the fallback pattern used by docInvoice.
   const c = CUST[o.cid] || { state: '' };
-  const intra = c.state === STORE_STATE;
+  // In-store sales (Manual entry, Phone, WhatsApp, Walk-in, Instagram)
+  // are transacted at our counter in STORE_STATE, so they are always
+  // intra-state regardless of where the customer later travels to.
+  // Mirrors the inStore test in docInvoice so the admin invoice and the
+  // Reports > GST tab agree on what counts as intra-state.
+  const inStore = String(o.source || '') !== 'Storefront';
+  // Storefront orders carry the delivery state on `o.ship.state` after
+  // the GST-06 schema change. The legacy top-level `c.state` on the
+  // Customer doc is blank for storefront signups, so without this
+  // fallback every storefront sale was wrongly flagged as inter-state
+  // and the Reports > GST KPI showed 0 % intra-state share.
+  const deliveryState = o.ship?.state || c.state || '';
+  const intra = inStore || deliveryState === STORE_STATE;
   const scale = o.sub ? o.total / o.sub : 1;
   const taxable = o.items.reduce((a, it) => {
     const p = PROD[it.pid] || { gst: 0 };
@@ -77,7 +89,7 @@ export function gstLines(o) {
     return a + gross / (1 + (Number(p.gst) || 0) / 100);
   }, 0);
   const tax = o.total - taxable;
-  return { intra, taxable, tax, place: c.state };
+  return { intra, taxable, tax, place: deliveryState || c.state };
 }
 
 /* Charts */

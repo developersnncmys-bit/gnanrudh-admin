@@ -7,7 +7,35 @@ import { api } from './api.js';
 import { build as buildInsights } from './insights.js';
 
 /* ---------- Static config (not from API) ---------- */
-export const STORE_STATE = 'Karnataka';
+// `let` — not `const` — so bootstrap() can update it from the admin's
+// GSTIN once settings load. ES module imports are live bindings, so
+// every consumer that reads STORE_STATE picks up the refreshed value
+// on its next render. Default is Andhra Pradesh (where the shop is);
+// the actual value is derived from Settings → GST → GSTIN.
+export let STORE_STATE = 'Andhra Pradesh';
+
+// First 2 digits of an Indian GSTIN encode the registered state. The
+// `docInvoice` and `gstLines` helpers compare the delivery-address
+// state against STORE_STATE to decide CGST+SGST vs IGST — so getting
+// this wrong splits revenue to the wrong state in GSTR-1.
+const GSTIN_STATE_BY_CODE = {
+  '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab',
+  '04': 'Chandigarh', '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi',
+  '08': 'Rajasthan', '09': 'Uttar Pradesh', '10': 'Bihar', '11': 'Sikkim',
+  '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur', '15': 'Mizoram',
+  '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal',
+  '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh',
+  '24': 'Gujarat', '26': 'Dadra and Nagar Haveli and Daman and Diu',
+  '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa', '31': 'Lakshadweep',
+  '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry',
+  '35': 'Andaman and Nicobar Islands', '36': 'Telangana', '37': 'Andhra Pradesh',
+  '38': 'Ladakh',
+};
+export function setStoreStateFromGstin(gstin) {
+  const code = String(gstin || '').trim().slice(0, 2);
+  const resolved = GSTIN_STATE_BY_CODE[code];
+  if (resolved) STORE_STATE = resolved;
+}
 export const CHECK_ACTS = ['toggleCoupon', 'toggleCat'];
 // Canonical colour list. Mirrors backend/src/colours.js so the bulk-upload
 // dropdown admins see is exactly what the backend hex resolver understands —
@@ -303,6 +331,9 @@ export async function bootstrap() {
   if (sett.pay)   Object.assign(SETTINGS.pay, sett.pay);
   if (sett.ship)  Object.assign(SETTINGS.ship, sett.ship);
   if (sett.gst)   Object.assign(SETTINGS.gst, sett.gst);
+  // Resolve STORE_STATE from the admin's GSTIN. Done after the
+  // Object.assign above so the settings mutation is complete.
+  setStoreStateFromGstin(SETTINGS.gst.gstin);
   if (sett.account) Object.assign(SETTINGS.account, sett.account);
   if (sett.crm)    Object.assign(CRM, sett.crm);
   if (sett.policy) Object.assign(POLICY, sett.policy);

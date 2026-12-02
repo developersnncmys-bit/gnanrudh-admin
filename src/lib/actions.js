@@ -12,6 +12,7 @@ import {
   team, ensureTeamLoaded, refreshTeam,
   sessions, ensureSessionsLoaded, refreshSessions,
   inDays, paid,
+  setStoreStateFromGstin,
 } from './data.js';
 import { ORDER_TONE, PAY_TONE, RET_TONE, sw, swv, prodCell, variantOf, seg, LV, lvSelected, gstLines } from './renderers.js';
 import {
@@ -612,6 +613,10 @@ function saveSettings(rerender) {
   if (setTab === 'gst') {
     if (!/^\d{2}[A-Z0-9]{13}$/.test(val('gs-gstin').toUpperCase())) return err('A GSTIN is 15 characters: 2 digits for the state, then 13 letters and numbers.');
     Object.assign(S_.gst, { gstin: val('gs-gstin').toUpperCase(), inv: val('gs-inv'), cn: val('gs-cn') });
+    // Re-derive the store state from the new GSTIN so the intra-/inter-
+    // state split in Reports > GST and the invoice template update on
+    // the next render — without needing a full bootstrap reload.
+    setStoreStateFromGstin(S_.gst.gstin);
     sync(api.settings.patch('gst', S_.gst), 'save GST');
   }
   if (setTab === 'returns') {
