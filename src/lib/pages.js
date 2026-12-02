@@ -952,6 +952,18 @@ PAGES.reports = () => {
     })()}`;
   };
 
+  // Sub-rupee-precise money formatter for the GST tables. The default
+  // `inr` helper rounds via Math.round, which collapses a ₹0.02 tax
+  // (what a 2% rate on a ₹1 order produces) to ₹0 — exactly the "GST not
+  // being displayed" bug the register was showing. When the value carries
+  // paise we render 2 dp; whole-rupee amounts keep the clean INR comma
+  // formatting. Matches the inrInv helper used by the tax invoice.
+  const inrTax = (v) => {
+    const n = Number(v) || 0;
+    const hasPaise = Math.abs(n - Math.round(n)) > 0.005;
+    return hasPaise ? `₹${n.toFixed(2)}` : inr(Math.round(n));
+  };
+
   // ── GST register ────────────────────────────────────────────────────
   // Filing-ready view of every taxable transaction in the period. Only
   // paid orders contribute (unpaid orders haven't crystallised a tax
@@ -1012,7 +1024,7 @@ PAGES.reports = () => {
     <section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">GST by slab, ${esc(periodLabel)}</h2><p>Taxable value and tax collected at each HSN-driven rate. Matches GSTR-1 rate-wise reporting.</p></div>${exportBtn('gst-by-slab')}</div>
       <div class="scroll" style="margin-top:12px"><table class="t"><thead><tr><th><span>Slab</span></th><th class="r"><span>Orders</span></th><th class="r"><span>Taxable value</span></th><th class="r"><span>Tax</span></th></tr></thead><tbody>
       ${Object.keys(bySlab).length
-        ? Object.entries(bySlab).sort((a, b) => Number(a[0]) - Number(b[0])).map(([slab, v]) => `<tr><td><b>${esc(slab)}</b></td><td class="r">${nf.format(v.orders)}</td><td class="r">${inr(v.taxable)}</td><td class="r strong">${inr(v.tax)}</td></tr>`).join('')
+        ? Object.entries(bySlab).sort((a, b) => Number(a[0]) - Number(b[0])).map(([slab, v]) => `<tr><td><b>${esc(slab)}</b></td><td class="r">${nf.format(v.orders)}</td><td class="r">${inrTax(v.taxable)}</td><td class="r strong">${inrTax(v.tax)}</td></tr>`).join('')
         : emptyRow(4)}
       </tbody></table></div></section>
     ${(() => {
@@ -1025,7 +1037,7 @@ PAGES.reports = () => {
           const cgst = g.intra ? g.tax / 2 : 0;
           const sgst = cgst;
           const igst = g.intra ? 0 : g.tax;
-          return `<tr class="click" data-open="order:${o.id}"><td>${esc(dtF.format(new Date(o.placed)))}</td><td><b>${esc(o.id)}</b></td><td>${esc(o.invoice || '—')}</td><td>${esc(c.name)}${o.billingName ? `<span class="sub">${esc(o.billingName)}</span>` : ''}</td><td><span class="small">${esc(o.billingGstin || '—')}</span></td><td>${esc(g.place || '—')}</td><td class="r">${inr(g.taxable)}</td><td class="r">${cgst ? inr(cgst) : '<span class="faint">—</span>'}</td><td class="r">${sgst ? inr(sgst) : '<span class="faint">—</span>'}</td><td class="r">${igst ? inr(igst) : '<span class="faint">—</span>'}</td><td class="r strong">${inr(o.total)}</td></tr>`;
+          return `<tr class="click" data-open="order:${o.id}"><td>${esc(dtF.format(new Date(o.placed)))}</td><td><b>${esc(o.id)}</b></td><td>${esc(o.invoice || '—')}</td><td>${esc(c.name)}${o.billingName ? `<span class="sub">${esc(o.billingName)}</span>` : ''}</td><td><span class="small">${esc(o.billingGstin || '—')}</span></td><td>${esc(g.place || '—')}</td><td class="r">${inrTax(g.taxable)}</td><td class="r">${cgst > 0 ? inrTax(cgst) : '<span class="faint">—</span>'}</td><td class="r">${sgst > 0 ? inrTax(sgst) : '<span class="faint">—</span>'}</td><td class="r">${igst > 0 ? inrTax(igst) : '<span class="faint">—</span>'}</td><td class="r strong">${inr(o.total)}</td></tr>`;
         }).join('')
         : emptyRow(11)}
       </tbody></table></div>${pg.pager}</section>`;
