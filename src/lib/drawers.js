@@ -69,6 +69,19 @@ export function orderDrawer(id) {
     'Delivery failed': [['ndrRto', 'Return to origin', 'btn-bad'], ['ndrAddress', 'Update address', 'btn-pri']],
     Delivered: o.payment.method !== 'Cash on delivery' && o.payment.status === 'Paid' ? [['refundOrder', 'Refund', 'btn-sec']] : [],
   }[o.status] || [];
+  // RTO-01: when a Returned-to-origin parcel physically arrives at the
+  // warehouse, show a scan box so staff can confirm the exact piece came
+  // back (and restock it). Fallback button bypasses validation for a
+  // damaged barcode. Hides once rtoReceivedAt is set so we don't re-submit.
+  const rtoScan = (o.status === 'Returned to origin' && !o.rtoReceivedAt)
+    ? `<div style="display:flex;flex-direction:column;gap:6px;flex:1">
+        <label class="small muted" for="rto-scan-${esc(o.id)}">Scan the piece barcode on the returned parcel.</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input class="ctl" id="rto-scan-${esc(o.id)}" data-scan="rto" data-ref="${esc(o.id)}" placeholder="Scan or type piece code" style="flex:1;min-width:0" autocomplete="off" autofocus>
+          <button type="button" class="btn btn-sec btn-sm" data-act="markRtoReceived" data-id="${esc(o.id)}">Mark received without scan</button>
+        </div>
+      </div>`
+    : '';
   const events = shipLog.filter((s) => s.oid === o.id).slice().reverse();
   openDrawer(`<div class="d-head"><div class="grow"><h2 class="d-title" id="dTitle">Order ${o.id}</h2><div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap">${pill(o.status, ORDER_TONE[o.status], true)}${pill(o.payment.status, PAY_TONE[o.payment.status])}<span class="small muted">${esc(dtF.format(new Date(o.placed)))}, from ${esc(o.source)}</span></div></div><button type="button" class="btn btn-ghost btn-icon" data-act="closeDrawer" aria-label="Close">${icon('x', 18)}</button></div>
     <div class="d-body">
@@ -154,7 +167,10 @@ export function orderDrawer(id) {
       : (['Paid', 'COD collected'].includes(o.payment.status)
           ? `<button type="button" class="btn btn-sec" data-act="generateInvoice" data-id="${o.id}" style="margin-right:auto">${icon('plus')}Generate tax invoice</button>`
           : `<button type="button" class="btn btn-ghost" data-act="invoice" data-id="${o.id}" style="margin-right:auto" disabled>${icon('dl')}Tax invoice</button>`)
-    }<button type="button" class="btn btn-sec" data-act="changePaymentStatus" data-id="${o.id}">${icon('edit', 14)}Change payment status</button>${actions.map(([a, l, cls]) => `<button type="button" class="btn ${cls}" data-act="${a}" data-id="${o.id}">${esc(l)}</button>`).join('')}</div>`);
+    }${String(o.source || '') === 'Storefront'
+        ? `<button type="button" class="btn btn-sec" data-act="changePaymentStatus" data-id="${o.id}">${icon('edit', 14)}Change payment status</button>`
+        : ''
+    }${rtoScan}${actions.map(([a, l, cls]) => `<button type="button" class="btn ${cls}" data-act="${a}" data-id="${o.id}">${esc(l)}</button>`).join('')}</div>`);
 }
 
 /* ---------- NEW MANUAL ORDER ---------- */
@@ -633,7 +649,17 @@ export function returnDrawer(id) {
     Requested: `<button type="button" class="btn btn-bad" data-act="rejectReturn" data-id="${r.id}" style="margin-right:auto">Reject</button><button type="button" class="btn btn-pri" data-act="approveReturn" data-id="${r.id}">Approve and raise reverse pickup</button>`,
     Received: `<button type="button" class="btn btn-bad" data-act="rejectReturn" data-id="${r.id}" style="margin-right:auto">Reject after inspection</button><button type="button" class="btn btn-pri" data-act="refundReturn" data-id="${r.id}">Refund ${inr(r.amount)}</button>`,
     'Pickup scheduled': `<button type="button" class="btn btn-pri" data-act="markPicked" data-id="${r.id}">Mark picked up</button>`,
-    'Picked up': `<button type="button" class="btn btn-pri" data-act="markReceived" data-id="${r.id}">Mark received at warehouse</button>`,
+    // RET-04: scan the physical piece as it comes back. Autofocused so a
+    // keyboard-wedge scanner fires straight into the box. Fallback button
+    // below handles the damaged-barcode case — bypasses validation and
+    // lets the server pick the first matching piece as before.
+    'Picked up': `<div style="display:flex;flex-direction:column;gap:6px;flex:1">
+        <label class="small muted" for="ret-scan-${esc(r.id)}">Scan the piece barcode on the returned parcel.</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input class="ctl" id="ret-scan-${esc(r.id)}" data-scan="return" data-ref="${esc(r.id)}" placeholder="Scan or type piece code" style="flex:1;min-width:0" autocomplete="off" autofocus>
+          <button type="button" class="btn btn-sec btn-sm" data-act="markReceived" data-id="${esc(r.id)}">Mark received without scan</button>
+        </div>
+      </div>`,
   }[r.status] || '<span class="small muted">No action needed.</span>';
   openDrawer(`<div class="d-head">${sw(p, 'lg')}<div class="grow"><h2 class="d-title" id="dTitle">Return ${r.id}</h2><div style="display:flex;gap:8px;align-items:center;margin-top:6px">${pill(r.status, RET_TONE[r.status], true)}<span class="small muted">Order ${esc(r.oid)}</span></div></div><button type="button" class="btn btn-ghost btn-icon" data-act="closeDrawer" aria-label="Close">${icon('x', 18)}</button></div>
     <div class="d-body"><div class="d-sec"><dl class="kv"><dt>Product</dt><dd>${esc(p.name)}</dd><dt>Customer</dt><dd>${esc(c.name)}</dd><dt>Reason</dt><dd>${esc(r.reason)}</dd><dt>Requested</dt><dd>${fmtD(r.requested)}</dd>${(() => {

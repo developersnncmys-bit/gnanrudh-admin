@@ -186,10 +186,14 @@ PAGES.orders = () => `<div class="page-head"><div><h1 class="h1">Orders</h1><p c
   })()}`;
 
 /* =============== RETURNS =============== */
-PAGES.returns = () => `<div class="page-head"><div><h1 class="h1">Returns</h1><p class="lede">Customers request returns from their account within ${POLICY.window} days of delivery. Approving raises a reverse pickup with Shiprocket; refunds go back through Razorpay with a GST credit note.</p></div></div>
+PAGES.returns = () => `<div class="page-head"><div><h1 class="h1">Returns</h1><p class="lede">Customers request returns from their account within ${POLICY.window} days of delivery. Approving raises a reverse pickup with Shiprocket; refunds go back through Razorpay with a GST credit note.</p></div><button type="button" class="btn btn-pri" data-act="newWalkInReturn">${icon('plus')}Record walk-in return</button></div>
   ${listView('returns', {
     rows: returns, noun: 'return', placeholder: 'Return, order or customer', minWidth: 1000, open: 'return',
-    text: (r) => `${r.id} ${r.oid} ${CUST[r.cid].name} ${PROD[r.pid].name}`,
+    // Null-safe: `customers` and `products` are secondary slices and may
+    // still be in-flight when returns renders first (see PRIMARY_SLICE_BY_PAGE
+    // in data.js). Also protects against a customer or product that was
+    // deleted after the return was logged.
+    text: (r) => `${r.id} ${r.oid} ${CUST[r.cid]?.name || ''} ${PROD[r.pid]?.name || ''}`,
     tabs: [
       { id: 'open', label: 'Open', filter: (r) => !['Refunded', 'Rejected', 'Not eligible'].includes(r.status) },
       { id: 'review', label: 'To review', filter: (r) => r.status === 'Requested', hot: true },
@@ -199,8 +203,8 @@ PAGES.returns = () => `<div class="page-head"><div><h1 class="h1">Returns</h1><p
     ],
     columns: [
       { key: 'id', label: 'Return', sort: true, render: (r) => `<b>${r.id}</b><span class="sub">Order ${r.oid}</span>` },
-      { key: 'p', label: 'Product', render: (r) => prodCell(PROD[r.pid]) },
-      { key: 'c', label: 'Customer', render: (r) => esc(CUST[r.cid].name) },
+      { key: 'p', label: 'Product', render: (r) => (PROD[r.pid] ? prodCell(PROD[r.pid]) : `<span class="faint">Product ${esc(r.pid)}</span>`) },
+      { key: 'c', label: 'Customer', render: (r) => esc(CUST[r.cid]?.name || `Customer ${r.cid}`) },
       { key: 'reason', label: 'Reason', sort: true, render: (r) => esc(r.reason) },
       { key: 'amount', label: 'Value', sort: true, align: 'r', render: (r) => inr(r.amount) },
       { key: 'requested', label: 'Requested', sort: true, render: (r) => esc(cap(rel(daysFrom(r.requested)))) },
@@ -571,7 +575,7 @@ PAGES.customers = () => `<div class="page-head"><div><h1 class="h1">Customers</h
   ${listView('customers', {
     rows: customers, noun: 'customer', placeholder: 'Name, phone, email or city', minWidth: 1120, open: 'customer',
     text: (c) => `${c.name} ${c.phone} ${c.email} ${c.city} ${(c.weaves || []).join(' ')}`,
-    tabs: [{ id: 'all', label: 'All', filter: null }, { id: 'vip', label: 'VIP', filter: (c) => c.segment === 'VIP' }, { id: 'repeat', label: 'Repeat', filter: (c) => c.segment === 'Repeat' }, { id: 'new', label: 'New', filter: (c) => c.segment === 'New' }, { id: 'dormant', label: 'Dormant', filter: (c) => c.segment === 'Dormant', note: `No order in ${CRM.dormantDays} days. Export this segment for your own outreach before the season turns.` }, { id: 'measure', label: 'Has measurements', filter: (c) => c.profiles.length }],
+    tabs: [{ id: 'all', label: 'All', filter: null }, { id: 'repeat', label: 'Repeat', filter: (c) => c.segment === 'Repeat' }, { id: 'new', label: 'New', filter: (c) => c.segment === 'New' }, { id: 'dormant', label: 'Dormant', filter: (c) => c.segment === 'Dormant', note: `No order in ${CRM.dormantDays} days. Export this segment for your own outreach before the season turns.` }],
     filters: [
       { id: 'weave', label: 'Bought any weave', options: [...new Set(products.map((p) => p.weave))].sort(), test: (c, v) => c.weaves.includes(v) },
       { id: 'occ', label: 'Any occasion', options: OCCASIONS, test: (c, v) => c.occasions.includes(v) },
@@ -586,29 +590,28 @@ PAGES.customers = () => `<div class="page-head"><div><h1 class="h1">Customers</h
       { key: 'orderCount', label: 'Orders', sort: true, align: 'r', render: (c) => nf.format(c.orderCount) },
       { key: 'ltv', label: 'Lifetime value', sort: true, align: 'r', render: (c) => `<span class="strong">${inr(c.ltv)}</span>` },
       { key: 'last', label: 'Last purchase', sort: (c) => c.lastOrder || '', render: (c) => (c.lastOrder ? esc(cap(rel(daysFrom(c.lastOrder)))) : '<span class="faint">Never</span>') },
-      { key: 'm', label: 'Measurement profiles', render: (c) => (c.profiles.length ? esc(c.profiles.map((p) => p.who).join(', ')) : '<span class="faint">None</span>') },
       { key: 'act', label: '', align: 'r', render: (c) => `<button type="button" class="btn btn-ghost btn-sm" data-act="deleteCustomer" data-id="${esc(c.id)}">Delete</button>` },
     ],
   })}`;
 
 /* =============== REVIEWS =============== */
-PAGES.reviews = () => `<div class="page-head"><div><h1 class="h1">Reviews</h1><p class="lede">Reviews publish on the store only after you approve them. Replies appear under the review.</p></div></div>
+PAGES.reviews = () => `<div class="page-head"><div><h1 class="h1">Reviews</h1><p class="lede">Reviews publish on the store only after you approve them. Replies appear under the review.</p></div><button type="button" class="btn btn-pri" data-act="newReview">${icon('plus')}Add review</button></div>
   ${listView('reviews', {
-    rows: reviews, noun: 'review', placeholder: 'Product, customer or text', minWidth: 980, text: (r) => `${PROD[r.pid]?.name || ''} ${CUST[r.cid]?.name || ''} ${r.text}`,
-    tabs: [{ id: 'pending', label: 'To approve', filter: (r) => r.status === 'Pending', hot: true }, { id: 'pub', label: 'Published', filter: (r) => r.status === 'Published' }, { id: 'rej', label: 'Rejected', filter: (r) => r.status === 'Rejected' }, { id: 'unverified', label: 'Unverified', filter: (r) => r.verified !== true, note: 'DATA-03: reviews not linked to a delivered order line. Legacy rows from before the verified-buyer rule.' }],
-    bulk: [['approveReviews', 'Approve', 'btn-pri'], ['rejectReviews', 'Reject', 'btn-bad']],
+    rows: reviews, noun: 'review', placeholder: 'Product, customer or text', minWidth: 980, text: (r) => `${PROD[r.pid]?.name || ''} ${CUST[r.cid]?.name || r.authorName || ''} ${r.text}`,
+    tabs: [{ id: 'pending', label: 'To approve', filter: (r) => r.status === 'Pending', hot: true }, { id: 'pub', label: 'Published', filter: (r) => r.status === 'Published' }, { id: 'unverified', label: 'Unverified', filter: (r) => r.verified !== true, note: 'DATA-03: reviews not linked to a delivered order line. Admin-added reviews land here too.' }],
+    bulk: [['approveReviews', 'Approve', 'btn-pri'], ['deleteReviews', 'Delete', 'btn-bad']],
     columns: [
       { key: 'rating', label: 'Rating', sort: true, render: (r) => `<span class="${r.rating >= 4 ? 't-ok' : r.rating === 3 ? 't-warn' : 't-bad'} strong">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</span>${r.verified ? '<span class="pill p-ok" style="margin-left:6px" title="This customer bought the product on a delivered order">Verified buyer</span>' : '<span class="pill p-warn" style="margin-left:6px" title="No linked delivered order">Unverified</span>'}` },
-      { key: 'text', label: 'Review', wrap: true, render: (r) => `${esc(r.text)}<span class="sub">${esc(CUST[r.cid]?.name || `Customer ${r.cid} (removed)`)}, ${esc(cap(rel(daysFrom(r.at))))}</span>${r.reply ? `<span class="sub t-pri">Your reply: ${esc(r.reply)}</span>` : ''}` },
+      { key: 'text', label: 'Review', wrap: true, render: (r) => `${esc(r.text)}<span class="sub">${esc(CUST[r.cid]?.name || r.authorName || (r.cid ? `Customer ${r.cid} (removed)` : 'Added by admin'))}, ${esc(cap(rel(daysFrom(r.at))))}</span>${r.reply ? `<span class="sub t-pri">Your reply: ${esc(r.reply)}</span>` : ''}` },
       { key: 'p', label: 'Product', render: (r) => PROD[r.pid] ? prodCell(PROD[r.pid]) : `<span class="faint">Product ${esc(r.pid)} (removed)</span>` },
-      { key: 'act', label: '', render: (r) => (r.status === 'Pending' ? `<div style="display:inline-flex;gap:6px"><button type="button" class="btn btn-ghost btn-sm" data-act="rejectReview" data-id="${r.id}">Reject</button><button type="button" class="btn btn-sec btn-sm" data-act="replyReview" data-id="${r.id}">Reply</button><button type="button" class="btn btn-pri btn-sm" data-act="approveReview" data-id="${r.id}">Approve</button></div>` : `<button type="button" class="btn btn-ghost btn-sm" data-act="replyReview" data-id="${r.id}">${r.reply ? 'Edit reply' : 'Reply'}</button>`) },
+      { key: 'act', label: '', render: (r) => `<div style="display:inline-flex;gap:6px">${r.status === 'Pending' ? `<button type="button" class="btn btn-pri btn-sm" data-act="approveReview" data-id="${r.id}">Approve</button>` : ''}<button type="button" class="btn btn-sec btn-sm" data-act="replyReview" data-id="${r.id}">${r.reply ? 'Edit reply' : 'Reply'}</button><button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="deleteReview" data-id="${r.id}" title="Delete review" aria-label="Delete review">${icon('trash', 16)}</button></div>` },
     ],
   })}`;
 
 /* =============== COUPONS =============== */
 PAGES.coupons = () => `<div class="page-head"><div><h1 class="h1">Coupons</h1><p class="lede">Codes customers enter at checkout.</p></div><button type="button" class="btn btn-pri" data-act="newCoupon">${icon('plus')}New coupon</button></div>
   <section class="panel"><div class="scroll" style="border-top:0"><table class="t" style="min-width:860px"><thead><tr><th><span>Code</span></th><th><span>Discount</span></th><th class="r"><span>Minimum order</span></th><th><span>Applies to</span></th><th class="r"><span>Used</span></th><th><span>Ends</span></th><th><span>Active</span></th><th></th></tr></thead><tbody>
-  ${coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${c.kind === 'Percent' ? `${c.value}% off` : `${inr(c.value)} off`}</td><td class="r">${inr(c.min)}</td><td class="muted">${esc(c.scope)}</td><td class="r">${nf.format(c.uses)}${c.limit ? `<span class="sub">of ${c.limit}</span>` : ''}</td><td>${c.ends ? esc(fmtD(c.ends)) : '<span class="faint">No end date</span>'}</td><td><label class="switch"><input type="checkbox" ${c.on ? 'checked' : ''} data-act="toggleCoupon" data-id="${esc(c.code)}" aria-label="${esc(c.code)} active"><span></span></label></td><td class="r"><button type="button" class="btn btn-ghost btn-sm" data-act="deleteCoupon" data-id="${esc(c.code)}">Delete</button></td></tr>`).join('')}
+  ${coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${c.kind === 'Percent' ? `${c.value}% off` : `${inr(c.value)} off`}</td><td class="r">${inr(c.min)}</td><td class="muted">${esc(c.scope)}</td><td class="r">${nf.format(c.uses)}${c.limit ? `<span class="sub">of ${c.limit}</span>` : ''}</td><td>${c.ends ? esc(fmtD(c.ends)) : '<span class="faint">No end date</span>'}</td><td><label class="switch"><input type="checkbox" ${c.on ? 'checked' : ''} data-act="toggleCoupon" data-id="${esc(c.code)}" aria-label="${esc(c.code)} active"><span></span></label></td><td class="r" style="white-space:nowrap"><button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="editCoupon" data-id="${esc(c.code)}" title="Edit ${esc(c.code)}" aria-label="Edit ${esc(c.code)}" style="margin-right:4px">${icon('edit', 16)}</button><button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="deleteCoupon" data-id="${esc(c.code)}" title="Delete ${esc(c.code)}" aria-label="Delete ${esc(c.code)}">${icon('trash', 16)}</button></td></tr>`).join('')}
   </tbody></table></div></section>`;
 
 /* =============== JOURNAL =============== */
@@ -687,7 +690,11 @@ PAGES.heroSlides = () => PAGES.storefront();
 /* =============== ANALYTICS =============== */
 PAGES.analytics = () => {
   const sum = (f) => orders.filter((o) => paid(o) && f(o)).reduce((a, o) => a + o.total, 0);
-  const byCity = Object.entries(orders.filter((o) => paid(o) && inDays(o, 0, 30)).reduce((a, o) => { const c = CUST[o.cid].city; a[c] = (a[c] || 0) + o.total; return a; }, {})).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value).slice(0, 8);
+  // Null-safe city lookup — customers is a secondary slice on the analytics
+  // page (see PRIMARY_SLICE_BY_PAGE in data.js) so it may still be in-flight
+  // when this first paints. Guests / deleted customers also legitimately
+  // produce no CUST[] row; bucket them as "Unknown" instead of crashing.
+  const byCity = Object.entries(orders.filter((o) => paid(o) && inDays(o, 0, 30)).reduce((a, o) => { const c = CUST[o.cid]?.city || 'Unknown'; a[c] = (a[c] || 0) + o.total; return a; }, {})).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value).slice(0, 8);
   const repeaters = customers.filter((c) => c.orderCount >= 2);
   const gaps = repeaters.map((c) => { const ds = c.orders.map((id) => new Date(ORD[id].placed)).sort((a, b) => a - b); return (ds[ds.length - 1] - ds[0]) / 864e5 / (ds.length - 1); }).filter((x) => x > 0);
   // DATA-01/02: analytics.connected is false until a provider is wired. Guard every

@@ -1167,9 +1167,52 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
     refundOrder: async (el) => { const o = ORD[el.dataset.id]; const v = await ask({ title: `Refund ${o.id}`, text: 'Refunded through Razorpay to the original payment method. A GST credit note is generated.', ok: 'Refund', fields: [{ id: 'amt', label: 'Amount, ₹', value: String(o.total) }] }); if (!v) return; const amt = Number(v.amt.replace(/[^\d.]/g, '')); if (!(amt > 0 && amt <= o.total)) return toast(`Enter an amount between ₹1 and ${inr(o.total)}.`); o.payment.status = 'Refunded'; o.creditNote = `${SETTINGS.gst.cn}${String(bumpCn()).padStart(4, '0')}`; toast(`${inr(amt)} refund sent to Razorpay. Credit note ${o.creditNote} generated.`); orderDrawer(o.id); renderPage(); sync(api.orders.refund(o.id, amt).then((srv) => { Object.assign(o, srv); o.id = srv._id || o.id; }), 'refund'); },
     approveReturn: (el) => { const r = returns.find((x) => x.id === el.dataset.id); r.status = 'Pickup scheduled'; r.awb = `R${between(10000000, 99999999)}`; shipLog.unshift({ id: `SL${shipLog.length}`, oid: r.oid, type: 'Reverse pickup created', at: new Date().toISOString(), courier: 'Delhivery', awb: r.awb, webhook: 'Received' }); toast('Reverse pickup raised with Shiprocket. She gets the pickup details by email.'); returnDrawer(r.id); renderPage(); renderNav(); sync(api.returns.approve(r.id).then((srv) => { Object.assign(r, srv); r.id = srv._id || r.id; }), 'approve return'); },
     markPicked: (el) => { const id = el.dataset.id; returns.find((x) => x.id === id).status = 'Picked up'; returnDrawer(id); renderPage(); sync(api.returns.picked(id), 'mark picked up'); },
+    // RTO-01 fallback: when the piece barcode is damaged/missing, admin
+    // clicks this instead of scanning. Server picks the first piece on
+    // the order and restocks it (same path as the scanned flow).
+    markRtoReceived: (el) => {
+      const id = el.dataset.id;
+      const o = ORD[id]; if (!o) return;
+      if (o.rtoReceivedAt) return toast(`Order ${id} was already marked RTO-received.`);
+      o.rtoReceivedAt = new Date().toISOString();
+      toast(`Order ${o.id} RTO received. Piece restocked.`);
+      orderDrawer(o.id); renderPage(); renderNav();
+      sync(api.orders.rtoReceived(o.id).then(() => Promise.all([refresh('pieces'), refresh('orders')])), 'mark RTO received');
+    },
     markReceived: (el) => { const id = el.dataset.id; returns.find((x) => x.id === id).status = 'Received'; toast('Marked received. Inspect it, then refund.'); returnDrawer(id); renderPage(); renderNav(); sync(api.returns.received(id), 'mark received'); },
     refundReturn: (el) => { const r = returns.find((x) => x.id === el.dataset.id); r.status = 'Refunded'; const o = ORD[r.oid]; o.creditNote = `${SETTINGS.gst.cn}${String(bumpCn()).padStart(4, '0')}`; o.payment.status = 'Refunded'; const v = variantOf(o.items.find((it) => it.pid === r.pid)); v.stock += 1; toast(`Refunded through Razorpay. Credit note ${o.creditNote} generated; ${v.colour} stock back to ${v.stock}.`); returnDrawer(r.id); renderPage(); renderNav(); sync(api.returns.refund(r.id), 'refund return'); },
     rejectReturn: async (el) => { const v = await ask({ title: 'Reject return', text: 'She is told the reason by email.', ok: 'Reject', danger: true, fields: [{ id: 'r', label: 'Reason', type: 'area', required: true }] }); if (!v) return; const id = el.dataset.id; returns.find((x) => x.id === id).status = 'Rejected'; toast('Return rejected.'); returnDrawer(id); renderPage(); renderNav(); sync(api.returns.reject(id), 'reject return'); },
+    // RET-05: walk-in return intake. Backend validates the piece belongs to
+    // a real order and creates the Return already at `Received` so the
+    // existing refund button on the return drawer takes it from there.
+    newWalkInReturn: async () => {
+      const v = await ask({
+        title: 'Record a walk-in return',
+        text: 'Scan the piece barcode (or type the code), capture why she’s returning it, then process the refund from the return drawer that opens.',
+        ok: 'Receive at counter',
+        fields: [
+          { id: 'code',   label: 'Piece code', required: true, placeholder: 'Scan or type, e.g. SIL-490-001' },
+          { id: 'reason', label: 'Reason',     required: true, type: 'area', placeholder: 'Why she’s returning it' },
+          { id: 'amount', label: 'Refund amount, ₹ (blank = full line value)', placeholder: 'Leave empty to refund the whole line' },
+        ],
+      });
+      if (!v) return;
+      const body = { pieceCode: String(v.code || '').trim().toUpperCase(), reason: String(v.reason || '').trim() };
+      const amt = String(v.amount || '').trim();
+      if (amt) {
+        const n = Number(amt.replace(/[^\d.]/g, ''));
+        if (!(n > 0)) return toast('Refund amount must be a positive number.');
+        body.amount = n;
+      }
+      try {
+        const srv = await api.returns.inStore(body);
+        await refresh('returns');
+        await refresh('pieces');
+        toast(`Return ${srv._id || srv.id} received at counter. Click Refund to settle.`);
+        renderPage(); renderNav();
+        returnDrawer(srv._id || srv.id);
+      } catch (err) { toast(`Could not record walk-in return: ${err.message}`); }
+    },
     syncNow: (el) => { const id = el.dataset.id; const s = shipLog.find((x) => x.id === id); if (s) s.webhook = 'Received'; toast('Latest status pulled from Shiprocket.'); renderPage(); renderNav(); sync(api.shipping.sync(id), 'sync shipping event'); },
     newOrder: () => { resetDraftO(); newOrderDrawer(); },
     // POS actions. The till draft lives on the same `draftO` the New Order
@@ -2064,10 +2107,127 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
     },
     bulkNote: async () => { const ids = lvSelected('customers'); const v = await ask({ title: `Add a note to ${plural(ids.length, 'customer')}`, ok: 'Save note', fields: [{ id: 't', label: 'Note', type: 'area', required: true }] }); if (!v) return; const at = iso(TODAY); ids.forEach((id) => CUST[id].notes.unshift({ text: v.t, at })); LV.customers.sel.clear(); toast('Note added.'); renderPage(); sync(api.customers.bulkNote(ids, v.t), 'add notes'); },
     approveReview: (el) => { const id = el.dataset.id; reviews.find((r) => r.id === id).status = 'Published'; toast('Published.'); rerender(); sync(api.reviews.approve(id), 'approve review'); },
-    rejectReview: (el) => { const id = el.dataset.id; reviews.find((r) => r.id === id).status = 'Rejected'; toast('Rejected. It won’t appear on the store.'); rerender(); sync(api.reviews.reject(id), 'reject review'); },
     replyReview: async (el) => { const id = el.dataset.id; const r = reviews.find((x) => x.id === id); const v = await ask({ title: 'Reply to review', ok: 'Save reply', fields: [{ id: 't', label: 'Reply', type: 'area', value: r.reply, required: true }] }); if (!v) return; r.reply = v.t; toast('Reply saved.'); renderPage(); sync(api.reviews.reply(id, v.t), 'save reply'); },
     approveReviews: () => { const ids = lvSelected('reviews'); ids.forEach((id) => { reviews.find((r) => r.id === id).status = 'Published'; }); LV.reviews.sel.clear(); toast('Published.'); rerender(); sync(api.reviews.bulk('approve', ids), 'approve reviews'); },
-    rejectReviews: () => { const ids = lvSelected('reviews'); ids.forEach((id) => { reviews.find((r) => r.id === id).status = 'Rejected'; }); LV.reviews.sel.clear(); toast('Rejected.'); rerender(); sync(api.reviews.bulk('reject', ids), 'reject reviews'); },
+    // Hard delete a single review from the admin list. Admin-triggered
+    // click so it fits the memory rule — same pattern as the single
+    // product delete in actions.js. Updates local state first for
+    // instant feedback, then fires the backend DELETE. Backend
+    // recomputes the product's aggregated rating so a deleted Published
+    // review drops out of the average immediately.
+    deleteReview: async (el) => {
+      const id = el.dataset.id;
+      const r = reviews.find((x) => x.id === id);
+      if (!r) return;
+      const ok = await ask({
+        title: 'Delete this review?',
+        text: 'The review will be removed from the store and from the admin list. The product\'s aggregated rating will recompute. This cannot be undone.',
+        ok: 'Delete',
+        danger: true,
+      });
+      if (!ok) return;
+      const idx = reviews.findIndex((x) => x.id === id);
+      if (idx >= 0) reviews.splice(idx, 1);
+      toast('Review deleted.');
+      rerender();
+      sync(api.reviews.remove(id), 'delete review');
+    },
+    deleteReviews: async () => {
+      const ids = lvSelected('reviews');
+      if (!ids.length) return;
+      const ok = await ask({
+        title: `Delete ${plural(ids.length, 'review')}?`,
+        text: `${ids.length === 1 ? 'The selected review' : `All ${ids.length} selected reviews`} will be removed from the store and from the admin list. Product ratings will recompute. This cannot be undone.`,
+        ok: 'Delete',
+        danger: true,
+      });
+      if (!ok) return;
+      const idSet = new Set(ids);
+      for (let i = reviews.length - 1; i >= 0; i -= 1) {
+        if (idSet.has(reviews[i].id)) reviews.splice(i, 1);
+      }
+      LV.reviews.sel.clear();
+      toast(`${plural(ids.length, 'review')} deleted.`);
+      rerender();
+      sync(api.reviews.bulkRemove(ids), 'bulk delete reviews');
+    },
+    // Admin-authored review. The shop uses this to log feedback that
+    // came in via phone / WhatsApp / Instagram DM / email where there's
+    // no customer login flow. Defaults to Published so it lands on the
+    // storefront immediately — admin already "moderated" it by writing
+    // it. The reviewer display name is free-text (no customer lookup).
+    newReview: async () => {
+      // Narrow the product picker via a Category dropdown first so the
+      // admin doesn't have to scroll through the full catalogue. Only
+      // categories that have at least one non-Hidden product are listed
+      // (picking an empty category would leave the Product field blank).
+      const productsByCat = (catId) => products
+        .filter((p) => p.cat === catId && p.status !== 'Hidden')
+        .slice()
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
+        .map((p) => [p.id, `${p.name}${p.weave ? ` · ${p.weave}` : ''}`]);
+      const catOptions = categories
+        .slice()
+        .filter((c) => productsByCat(c.id).length > 0)
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
+        .map((c) => [c.id, c.name]);
+      if (!catOptions.length) { toast('Add a product first — reviews need a product to attach to.'); return; }
+      const firstCat = catOptions[0][0];
+      const initialProducts = productsByCat(firstCat);
+      // Kick off ask() without awaiting first — we need to attach a
+      // Category-change listener onto the rendered dialog so the
+      // Product dropdown re-populates when the admin switches category.
+      // `ask()` mounts the form synchronously before returning its
+      // promise, so by the time the microtask below runs the fields
+      // are already in the DOM.
+      const dialogPromise = ask({
+        title: 'Add a review',
+        text: 'Logs feedback the shop received over phone / WhatsApp / DM / in-store. Publishes to the storefront immediately.',
+        ok: 'Add review',
+        fields: [
+          { id: 'cat', label: 'Category', type: 'select', options: catOptions, value: firstCat, required: true },
+          { id: 'pid', label: 'Product', type: 'select', options: initialProducts, required: true },
+          { id: 'name', label: 'Reviewer name', placeholder: 'How the reviewer should appear on the storefront', required: true },
+          { id: 'rating', label: 'Rating (1–5)', type: 'select', options: [['5', '★★★★★ (5)'], ['4', '★★★★☆ (4)'], ['3', '★★★☆☆ (3)'], ['2', '★★☆☆☆ (2)'], ['1', '★☆☆☆☆ (1)']], value: '5', required: true },
+          { id: 'text', label: 'Review text', type: 'area', placeholder: 'What did the customer say?' },
+          { id: 'status', label: 'Status', type: 'select', options: [['Published', 'Publish immediately'], ['Pending', 'Save as pending']], value: 'Published' },
+        ],
+      });
+      // Schedule the dependent-field wiring for the next microtask so
+      // the <select>s are reliably in the DOM by the time we query them.
+      Promise.resolve().then(() => {
+        const catEl = document.getElementById('f-cat');
+        const pidEl = document.getElementById('f-pid');
+        if (!catEl || !pidEl) return;
+        catEl.addEventListener('change', () => {
+          const opts = productsByCat(catEl.value);
+          pidEl.innerHTML = opts.length
+            ? opts.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('')
+            : '<option value="">No products in this category</option>';
+          pidEl.disabled = opts.length === 0;
+        });
+      });
+      const v = await dialogPromise;
+      if (!v) return;
+      if (!v.pid) { toast('Pick a product first.'); return; }
+      const payload = {
+        pid: v.pid,
+        rating: Number(v.rating) || 5,
+        text: String(v.text || '').trim(),
+        name: String(v.name || '').trim(),
+        status: v.status,
+      };
+      try {
+        const created = await api.reviews.create(payload);
+        // Push to local state so the row appears instantly. Shape it
+        // the same way the bootstrap `norm()` call would (id = _id).
+        reviews.unshift({ ...created, id: created._id });
+        toast(payload.status === 'Published' ? 'Review added and published.' : 'Review saved as pending.');
+        rerender();
+      } catch (e) {
+        toast(`Could not add review: ${e?.message || 'network error'}`);
+      }
+    },
     newCoupon: async () => {
       const v = await ask({
         title: 'New coupon',
@@ -2104,6 +2264,50 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       sync(api.coupons.create({ _id: code, ...doc }), 'create coupon');
     },
     deleteCoupon: async (el) => { const code = el.dataset.id; const ok = await ask({ title: `Delete ${code}?`, text: 'Orders that used it keep their discount.', ok: 'Delete', danger: true }); if (!ok) return; coupons.splice(coupons.findIndex((c) => c.code === code), 1); renderPage(); sync(api.coupons.remove(code), 'delete coupon'); },
+    // Edit an existing coupon. Pre-fills the dialog with the current values
+    // so admins can tweak discount, minimum order, scope, usage limit, or
+    // the end date without recreating the code. The coupon code itself is
+    // the Mongo _id and is immutable here — changing it would orphan the
+    // "uses" counter + any orders that already carry the code. To rename
+    // a coupon, delete + recreate.
+    editCoupon: async (el) => {
+      const code = el.dataset.id;
+      const c = coupons.find((x) => x.code === code);
+      if (!c) return toast('Coupon not found.');
+      const v = await ask({
+        title: `Edit ${code}`,
+        ok: 'Save',
+        fields: [
+          { id: 'c', label: 'Code', value: code, disabled: true, hint: 'Codes are immutable — delete and recreate to rename.' },
+          { id: 'k', label: 'Type', type: 'select', value: c.kind, options: [['Percent', 'Percent off'], ['Flat', 'Rupees off']] },
+          { id: 'v', label: 'Value', value: String(c.value ?? '') },
+          { id: 'm', label: 'Minimum order, ₹', value: String(c.min ?? 0) },
+          { id: 's', label: 'Applies to', type: 'select', value: c.scope, options: ['All products', 'First order', ...categories.map((x) => x.name)] },
+          { id: 'l', label: 'Usage limit', value: c.limit == null ? '' : String(c.limit), placeholder: 'Optional' },
+          { id: 'e', label: 'Ends on', type: 'date', value: c.ends || '', hint: 'Optional — leave blank for no end date.' },
+        ],
+        validate: (vals, mark) => {
+          const value = Number(vals.v);
+          if (!(value > 0)) mark('v', 'Enter a discount above zero.');
+          else if (vals.k === 'Percent' && value > 90) mark('v', 'Percent discounts cap at 90%.');
+          if (vals.e && !/^\d{4}-\d{2}-\d{2}$/.test(vals.e)) mark('e', 'Use the date format YYYY-MM-DD.');
+          return true;
+        },
+      });
+      if (!v) return;
+      const patch = {
+        kind: v.k,
+        value: Number(v.v),
+        min: Number(v.m) || 0,
+        scope: v.s,
+        limit: Number(v.l) || null,
+        ends: v.e || null,
+      };
+      Object.assign(c, patch);
+      toast(`${code} updated.`);
+      renderPage();
+      sync(api.coupons.update(code, patch), 'update coupon');
+    },
     newArticle: () => articleDrawer('new'),
     saveArticle: (el) => {
       const mode = el.dataset.mode; const e = document.getElementById('aj-error'); const title = val('aj-title');
@@ -3179,10 +3383,71 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
 // Called by scanner.js when a keyboard-wedge burst fires, or by the Packing
 // page's dedicated scan box on Enter. Decides whether to drive the packing
 // flow or just open the matching entity.
-export function handleScan(raw, { navigate, renderPage, renderNav, source }) {
+export function handleScan(raw, { navigate, renderPage, renderNav, source, ref }) {
   const code = String(raw || '').trim().toUpperCase();
   if (!code) return;
   scanStats.today += 1;
+
+  // RTO-01: order drawer scan box for Returned-to-origin parcels. Input
+  // carries `data-scan="rto" data-ref="<orderId>"`. Validates the scanned
+  // piece belongs to this order, stamps rtoReceivedAt, and restocks the
+  // piece via the backend (which also writes the Movement rows).
+  if (source === 'rto' && ref) {
+    const o = ORD[ref];
+    if (!o) { beep(false); toast(`Order ${ref} is no longer loaded. Re-open it and scan again.`); return; }
+    if (o.status !== 'Returned to origin') { beep(false); toast(`Order ${ref} is ${String(o.status).toLowerCase()} — scan only applies to Returned-to-origin orders.`); return; }
+    if (o.rtoReceivedAt) { beep(false); toast(`Order ${ref} was already marked RTO-received.`); return; }
+    let piece = findPiece(code);
+    if (!piece) {
+      const sku = bySku(code);
+      if (sku) piece = pieces.find((x) => x.vid === sku.v.id && x.oid === o.id);
+    }
+    if (!piece) { beep(false); toast(`${code} isn’t a piece or SKU this store knows.`); return; }
+    if (piece.oid !== o.id) {
+      beep(false);
+      toast(`${piece.code || piece.id} was from ${piece.oid ? `order ${piece.oid}` : 'no order'}, not ${o.id}. Put it back.`);
+      return;
+    }
+    const pieceCode = piece.code || piece.id;
+    o.rtoReceivedAt = new Date().toISOString();
+    o.rtoPieceCode = pieceCode;
+    toast(`Order ${o.id} RTO received. Piece restocked.`);
+    beep(true);
+    orderDrawer(o.id); renderPage?.(); renderNav?.();
+    sync(api.orders.rtoReceived(o.id, pieceCode).then(() => Promise.all([refresh('pieces'), refresh('orders')])), 'mark RTO received');
+    return;
+  }
+
+  // RET-04: return drawer scan box. The input carries `data-scan="return"
+  // data-ref="<returnId>"`; validate that the scanned piece belongs to this
+  // return's order + product, then flip the return to Received. On mismatch
+  // beep + toast with a specific reason and leave the return untouched.
+  if (source === 'return' && ref) {
+    const r = returns.find((x) => x.id === ref);
+    if (!r) { beep(false); toast(`Return ${ref} is no longer loaded. Re-open it and scan again.`); return; }
+    if (r.status !== 'Picked up') { beep(false); toast(`Return ${ref} is ${String(r.status).toLowerCase()} — scan only applies to picked-up returns.`); return; }
+    let piece = findPiece(code);
+    if (!piece) {
+      const sku = bySku(code);
+      // Resolve an SKU to a piece on this specific return — scanning the
+      // paper SKU tag should still work if the piece label is damaged.
+      if (sku) piece = pieces.find((x) => x.vid === sku.v.id && x.oid === r.oid && x.pid === r.pid);
+    }
+    if (!piece) { beep(false); toast(`${code} isn’t a piece or SKU this store knows.`); return; }
+    if (piece.oid !== r.oid || piece.pid !== r.pid) {
+      beep(false);
+      toast(`${piece.code || piece.id} was from ${piece.oid ? `order ${piece.oid}` : 'no order'}, not ${r.oid}. Put it back.`);
+      return;
+    }
+    const pieceCode = piece.code || piece.id;
+    r.status = 'Received';
+    r.pieceCode = pieceCode;
+    toast(`Return ${r.id} received. Inspect, then refund.`);
+    beep(true);
+    returnDrawer(r.id); renderPage?.(); renderNav?.();
+    sync(api.returns.received(r.id, pieceCode).then(() => refresh('pieces')), 'mark received');
+    return;
+  }
 
   // POS till — each scan adds the exact piece to the running draft. SKU
   // scans are resolved to a free in-stock piece of that variant so the

@@ -394,6 +394,33 @@ const SLICES_BY_PAGE = {
   scenes: [],
   settings: [],
 };
+
+// PERF: slices that gate the page render (must be loaded before PAGES.* runs).
+// Everything NOT in this map hydrates in the background while the page is
+// already visible — stock badges / order counts may briefly show as 0 or
+// '—' until the background fetch lands, which is still faster perceived
+// loading than staring at a spinner for seconds.
+//
+// Rule of thumb: the slice whose rows the page iterates over in its main
+// panel is critical. Secondary slices that just annotate each row (e.g.
+// `pieces` for stock counts on the products page) are not.
+const PRIMARY_SLICE_BY_PAGE = {
+  dashboard: ['orders'],
+  orders:    ['orders', 'customers'],
+  packing:   ['orders'],
+  shipping:  ['shipping'],
+  returns:   ['returns'],
+  products:  ['products'],
+  inventory: ['products'],
+  barcodes:  ['pieces', 'products'],
+  customers: ['customers'],
+  reviews:   ['reviews'],
+  coupons:   ['coupons'],
+  journal:   ['journal'],
+  analytics: ['orders'],
+  insights:  ['orders'],
+  productAnalytics: ['orders'],
+};
 const ENSURERS = {
   orders: ensureOrdersLoaded,
   products: ensureProductsLoaded,
@@ -427,14 +454,17 @@ const LOADED_CHECKS = {
   journal: () => _journal.isLoaded(),
 };
 
-// True when every lazy slice the given page depends on has been fetched at
-// least once. App.jsx uses this to render a loader instead of calling the
-// PAGES.* renderer against empty arrays (which paints a false "Nothing
-// here" empty state during the first visit to a page).
+// True when the PRIMARY slices for this page have landed. Secondary slices
+// (pieces for the products/orders page stock badges, customers for the
+// shipping page name column, etc.) hydrate in parallel and trigger a
+// rerender as they land — so the page is visible as soon as its main
+// rows are available, not after every annotation source has loaded.
+// Falls back to the full SLICES_BY_PAGE list for pages without an
+// explicit primary set.
 export function isPageReady(pageKey) {
-  const slices = SLICES_BY_PAGE[pageKey];
-  if (!slices || !slices.length) return true;
-  return slices.every((s) => (LOADED_CHECKS[s] ? LOADED_CHECKS[s]() : true));
+  const primary = PRIMARY_SLICE_BY_PAGE[pageKey] || SLICES_BY_PAGE[pageKey];
+  if (!primary || !primary.length) return true;
+  return primary.every((s) => (LOADED_CHECKS[s] ? LOADED_CHECKS[s]() : true));
 }
 
 /* Reload a single collection after a write; used after bulk ops where

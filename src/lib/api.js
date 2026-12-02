@@ -360,6 +360,7 @@ export const api = {
     ship: (id) => post(`/orders/${id}/ship`),
     markDelivered: (id, at) => post(`/orders/${id}/delivered`, at ? { at } : {}),
     ndr: (id, body) => post(`/orders/${id}/ndr`, body),
+    rtoReceived: (id, pieceCode) => post(`/orders/${id}/rto-received`, pieceCode ? { pieceCode } : {}),
     refund: (id, amount) => post(`/orders/${id}/refund`, { amount }),
     // SHIP-02: admin-callable push + test. `shiprocketPush` awaits the
     // push and returns the refreshed order so the drawer can rerender;
@@ -369,9 +370,10 @@ export const api = {
   },
   returns: {
     list: () => list('/returns'),
+    inStore: (body) => post('/returns/in-store', body),
     approve: (id) => post(`/returns/${id}/approve`),
     picked: (id) => post(`/returns/${id}/picked`),
-    received: (id) => post(`/returns/${id}/received`),
+    received: (id, pieceCode) => post(`/returns/${id}/received`, pieceCode ? { pieceCode } : {}),
     refund: (id) => post(`/returns/${id}/refund`),
     reject: (id) => post(`/returns/${id}/reject`),
   },
@@ -382,6 +384,7 @@ export const api = {
   coupons: {
     list: () => list('/coupons'),
     create: (doc) => post('/coupons', doc),
+    update: (id, p) => patch(`/coupons/${encodeURIComponent(id)}`, p),
     toggle: (id) => post(`/coupons/${id}/toggle`),
     remove: (id) => del(`/coupons/${id}`),
   },
@@ -391,6 +394,9 @@ export const api = {
     reject: (id) => post(`/reviews/${id}/reject`),
     reply: (id, reply) => post(`/reviews/${id}/reply`, { reply }),
     bulk: (action, ids) => post(`/reviews/bulk/${action}`, { ids }),
+    create: (payload) => post('/reviews/admin-create', payload),
+    remove: (id) => del(`/reviews/${id}`),
+    bulkRemove: (ids) => post('/reviews/bulk/delete', { ids }),
   },
   journal: {
     list: () => list('/journal'),

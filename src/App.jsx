@@ -84,8 +84,18 @@ function App() {
     bootstrap()
       .then(() => { if (!cancelled) setBootState({ status: 'ready', error: null }); })
       .catch((err) => { if (!cancelled) setBootState({ status: 'error', error: err.message }); });
+    // PERF: race the current route's slices in parallel with bootstrap()
+    // instead of waiting for bootstrap to resolve first. On a cold refresh
+    // of a deep URL (e.g. /products/P1015) this shaves one round-trip off
+    // the first-paint budget — bootstrap's small metadata fetches and the
+    // page's heavy slice requests fire against the API simultaneously.
+    // Each ensureXxx handles its own errors (toast + clear in-flight) so
+    // we don't need a catch here beyond the rerender tick below.
+    ensureSlicesForPage(routeRef.current)
+      .then(() => { if (!cancelled) rerender(); })
+      .catch(() => { /* ensurers already toast on failure */ });
     return () => { cancelled = true; };
-  }, [signedIn]);
+  }, [signedIn, rerender]);
 
   // Fetch the signed-in user's profile so the TopBar can show their actual
   // name + role. Runs in parallel with bootstrap — the TopBar paints a
@@ -560,7 +570,7 @@ function App() {
   useEffect(() => {
     if (!signedIn) return;
     const unsubscribe = installGlobalScanner((raw, meta) => {
-      handleScan(raw, { navigate, renderPage, renderNav, source: meta?.source });
+      handleScan(raw, { navigate, renderPage, renderNav, source: meta?.source, ref: meta?.ref });
     });
     return unsubscribe;
   }, [signedIn, navigate, renderPage, renderNav]);

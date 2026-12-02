@@ -17,6 +17,21 @@ export function labelHTML(u) {
   const { p } = ref;
   const S = SETTINGS.store;
   const code = u.code || u.id;
+  // Two-price label when the product has a strike-through MRP: the
+  // backend's compareAtValidator enforces compareAt > price, so when
+  // compareAt is set it is always the Maximum Retail Price and `price`
+  // is what we actually charge at the till. When compareAt is blank the
+  // product has no discount — fall back to a single-line MRP showing
+  // the selling price so legacy labels keep rendering unchanged.
+  const mrp = Number(p.compareAt) || 0;
+  const sell = Number(p.price) || 0;
+  const hasStrike = mrp > sell;
+  const priceBlock = hasStrike
+    ? `<div class="mini-mrp mini-pricepair">
+         <div class="mini-strike">MRP ${inr(mrp)}</div>
+         <div class="mini-sell">${inr(sell)}</div>
+       </div>`
+    : `<div class="mini-mrp">MRP ${inr(sell)}</div>`;
 
   return `
     <div class="plabel mini-label">
@@ -26,7 +41,7 @@ export function labelHTML(u) {
 
       <div class="mini-row">
         <div class="mini-name">${esc(p.name || '')}</div>
-        <div class="mini-mrp">MRP ${inr(p.price || 0)}</div>
+        ${priceBlock}
       </div>
 
       <div class="mini-bc">${code128(code, 22)}</div>
@@ -61,6 +76,17 @@ function amountInWords(amount) {
 
 /* GSTIN → first 2 digits are the state code. */
 const stateCode = (gstin) => (gstin && gstin.length >= 2 ? gstin.slice(0, 2) : '');
+
+// Sub-rupee-precise money formatter for the invoice. `inr` from utils
+// rounds via Math.round, so a ₹1 × 2 % line with ₹0.02 tax prints as
+// "₹0" on every tax/taxable/total cell and the invoice looks like GST
+// wasn't applied at all. When the amount carries paise we render it
+// with 2 dp; whole-rupee amounts keep the clean INR comma formatting.
+function inrInv(v) {
+  const n = Number(v) || 0;
+  const hasPaise = Math.abs(n - Math.round(n)) > 0.005;
+  return hasPaise ? `₹${n.toFixed(2)}` : inr(Math.round(n));
+}
 
 export function docInvoice(o, credit = false) {
   // Null-safe lookups. Storefront orders often reference a customer the
@@ -100,7 +126,14 @@ export function docInvoice(o, credit = false) {
   const totTaxable = items.reduce((a, x) => a + x.taxable, 0);
   const totTax = items.reduce((a, x) => a + x.tax, 0);
   const shippingAmt = o.shipping || 0;
-  const roundOff = Math.round(o.total) - (Math.round(totTaxable) + Math.round(totTax) + shippingAmt);
+  // Keep paise precision on the roundOff detector. The previous version
+  // rounded each component to whole rupees before subtracting, which
+  // destroyed sub-rupee GST (₹1 × 2 % = ₹0.02) and made the three
+  // tax/taxable/shipping lines look like they didn't add up to the grand
+  // total even though they did. Round-off row only appears when the
+  // remainder exceeds half a paisa, i.e. an actual inconsistency.
+  const roundOff = Math.round((o.total - totTaxable - totTax - shippingAmt) * 100) / 100;
+  const showRoundOff = Math.abs(roundOff) >= 0.01;
 
   const headerCells = [
     '<th scope="col">#</th>',
@@ -128,10 +161,10 @@ export function docInvoice(o, credit = false) {
       </td>
       <td>${esc(x.p.hsn || '—')}</td>
       <td>${x.qty}</td>
-      <td>${inr(x.unit)}</td>
-      <td>${inr(x.taxable)}</td>
-      <td>${inr(x.tax)}<span class="inv-sub">${x.rate}%</span></td>
-      <td class="inv-amt">${inr(x.gross)}</td>
+      <td>${inrInv(x.unit)}</td>
+      <td>${inrInv(x.taxable)}</td>
+      <td>${inrInv(x.tax)}<span class="inv-sub">${x.rate}%</span></td>
+      <td class="inv-amt">${inrInv(x.gross)}</td>
     </tr>`).join('');
 
   const careForWeave = items[0] && /silk|patola|kanjivaram|chanderi|paithani/i.test(items[0].p.weave)
@@ -251,14 +284,14 @@ export function docInvoice(o, credit = false) {
           </dl>
         </div>
         <div class="inv-totals">
-          <div class="inv-row"><span>Taxable value</span><span>${inr(totTaxable)}</span></div>
-          <div class="inv-row"><span>${intra ? 'CGST + SGST' : 'IGST'}</span><span>${inr(totTax)}</span></div>
-          <div class="inv-row"><span>Shipping</span><span>${inr(shippingAmt)}</span></div>
-          ${o.discount ? `<div class="inv-row"><span>Discount${o.coupon ? ` · ${esc(o.coupon)}` : ''}</span><span>− ${inr(o.discount)}</span></div>` : ''}
-          ${roundOff ? `<div class="inv-row"><span>Round off</span><span>${roundOff > 0 ? '+' : '−'} ${inr(Math.abs(roundOff))}</span></div>` : ''}
+          <div class="inv-row"><span>Taxable value</span><span>${inrInv(totTaxable)}</span></div>
+          <div class="inv-row"><span>${intra ? 'CGST + SGST' : 'IGST'}</span><span>${inrInv(totTax)}</span></div>
+          <div class="inv-row"><span>Shipping</span><span>${inrInv(shippingAmt)}</span></div>
+          ${o.discount ? `<div class="inv-row"><span>Discount${o.coupon ? ` · ${esc(o.coupon)}` : ''}</span><span>− ${inrInv(o.discount)}</span></div>` : ''}
+          ${showRoundOff ? `<div class="inv-row"><span>Round off</span><span>${roundOff > 0 ? '+' : '−'} ${inrInv(Math.abs(roundOff))}</span></div>` : ''}
           <div class="inv-grand">
             <span class="inv-t-label">${credit ? 'Credit total' : 'Total amount'}<small>Inclusive of all taxes</small></span>
-            <strong>${inr(o.total)}</strong>
+            <strong>${inrInv(o.total)}</strong>
           </div>
         </div>
       </section>

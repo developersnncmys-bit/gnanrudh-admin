@@ -54,7 +54,7 @@ export function installGlobalScanner(onScan) {
         e.preventDefault();
         const v = t.value; t.value = '';
         const ms = kb.start ? now - kb.start : 0; kb.start = 0;
-        onScan(v, { source: t.dataset.scan, ms, chars: v.trim().length });
+        onScan(v, { source: t.dataset.scan, ref: t.dataset.ref || null, ms, chars: v.trim().length });
         return;
       }
       if (!t.value) kb.start = now;
