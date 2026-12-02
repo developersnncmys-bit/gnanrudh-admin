@@ -1294,10 +1294,29 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       }
       d.billingGstin = gstin;
 
+      // Per-product GST, same math as the drawer's orderTotals() helper
+      // and the storefront's CheckoutPopup. Each line uses its product's
+      // admin-set gst (percent) or falls back to the 5 % default; coupon
+      // discount is apportioned pro-rata by line value. Paise preserved
+      // to 2dp so a ₹1 × 2 % line stores as ₹1.02, not a rounded ₹1.
+      const DEFAULT_GST_RATE = 0.05;
       const sub = d.items.reduce((a, it) => a + Number(it.price) * Number(it.qty), 0);
       const discount = Math.max(0, Number(d.discount) || 0);
       const shipping = Math.max(0, Number(d.shipping) || 0);
-      const total = Math.max(0, sub - discount + shipping);
+      const discountRatio = sub > 0 ? discount / sub : 0;
+      let itemsTax = 0;
+      for (const it of d.items) {
+        const p = PROD[it.pid];
+        const rate = (typeof p?.gst === 'number' && Number.isFinite(p.gst))
+          ? p.gst / 100
+          : DEFAULT_GST_RATE;
+        const netLineTotal = Number(it.price) * Number(it.qty) * (1 - discountRatio);
+        itemsTax += netLineTotal * rate;
+      }
+      const shippingTax = shipping * DEFAULT_GST_RATE;
+      const tax = Math.round((itemsTax + shippingTax) * 100) / 100;
+      const taxable = Math.max(0, sub - discount + shipping);
+      const total = Math.round((taxable + tax) * 100) / 100;
 
       const c = CUST[d.cid];
       const pin = d.pin || (c.pinPrefix ? `${c.pinPrefix}00` : '');
@@ -1323,6 +1342,7 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         coupon: d.coupon ? d.coupon.trim() : null,
         discount,
         shipping,
+        tax,
         total,
         payment: { method: d.payment.method, status: d.payment.status, rzp: d.payment.rzp ? d.payment.rzp.trim() : null },
         status: d.status,

@@ -264,11 +264,40 @@ export function appendPieceToPosDraft(piece) {
 }
 
 function orderTotals(d) {
+  const DEFAULT_GST_RATE = 0.05;
   const sub = d.items.reduce((a, it) => a + (Number(it.price) || 0) * (Number(it.qty) || 1), 0);
   const discount = Math.max(0, Number(d.discount) || 0);
   const shipping = Math.max(0, Number(d.shipping) || 0);
-  const total = Math.max(0, sub - discount + shipping);
-  return { sub, discount, shipping, total };
+  // Per-line GST using each product's admin-set rate. Mirrors the
+  // frontend CheckoutPopup math so the till total and the storefront
+  // total agree down to the paise for the same item. Products without a
+  // GST rate fall back to the 5 % default. Discount is apportioned
+  // pro-rata by line value. Paise are preserved (rounded to 2 dp) so a
+  // ₹1 × 2 % line produces ₹1.02, not a rounded ₹1.
+  const discountRatio = sub > 0 ? discount / sub : 0;
+  let itemsTax = 0;
+  for (const it of d.items) {
+    const p = PROD[it.pid];
+    const rate = (typeof p?.gst === 'number' && Number.isFinite(p.gst))
+      ? p.gst / 100
+      : DEFAULT_GST_RATE;
+    const netLineTotal = (Number(it.price) || 0) * (Number(it.qty) || 1) * (1 - discountRatio);
+    itemsTax += netLineTotal * rate;
+  }
+  const shippingTax = shipping * DEFAULT_GST_RATE;
+  const tax = Math.round((itemsTax + shippingTax) * 100) / 100;
+  const taxable = Math.max(0, sub - discount + shipping);
+  const total = Math.round((taxable + tax) * 100) / 100;
+  return { sub, discount, shipping, tax, total };
+}
+
+// `inr` rounds to whole rupees — a sub-rupee tax like ₹0.02 would print
+// as ₹0 and look like a bug. Fall back to a 2-decimal rendering when the
+// value has non-zero paise, same convention as the storefront.
+function inrPrecise(v) {
+  const n = Number(v) || 0;
+  const hasPaise = Math.abs(n - Math.round(n)) > 0.005;
+  return hasPaise ? `₹${n.toFixed(2)}` : inr(n);
 }
 
 function orderWeight(d) {
@@ -281,11 +310,12 @@ function orderWeight(d) {
 
 function recalcOrderTotals() {
   const d = draftO; if (!d) return;
-  const { sub, discount, total } = orderTotals(d);
+  const { sub, discount, tax, total } = orderTotals(d);
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('no-tax', inrPrecise(tax));
   set('no-sub', inr(sub));
   set('no-disc', `− ${inr(discount)}`);
-  set('no-total', inr(total));
+  set('no-total', inrPrecise(total));
 }
 
 export function newOrderDrawer(mode) {
@@ -464,7 +494,8 @@ export function newOrderDrawer(mode) {
       <div class="d-sec"><h3>Summary</h3><dl class="sum">
         <dt>Subtotal</dt><dd id="no-sub">${inr(t.sub)}</dd>
         <dt>Discount</dt><dd id="no-disc">− ${inr(t.discount)}</dd>
-        <dt class="tot">Total, incl. GST</dt><dd class="tot" id="no-total">${inr(t.total)}</dd>
+        <dt>GST</dt><dd id="no-tax">${inrPrecise(t.tax)}</dd>
+        <dt class="tot">Total, incl. GST</dt><dd class="tot" id="no-total">${inrPrecise(t.total)}</dd>
         <dt>Estimated packed weight</dt><dd>${nf.format(weight)} g</dd>
       </dl></div>
       <p class="note n-bad" id="no-error" role="alert" hidden></p>
