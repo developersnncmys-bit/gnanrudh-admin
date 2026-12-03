@@ -741,11 +741,23 @@ table.heat { width: 100%; min-width: 640px; border-collapse: separate; border-sp
   padding: 1.5mm;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  /* flex-start, not center: content on a 25mm thermal label is tight by
+     design, and if a long product name wraps to two lines the centered
+     layout would overflow equally in both directions — clipping the
+     brand name "House of GnanRudh" off the TOP of the label (which is
+     the first bit the printer tends to lose on short-fed paper). Pinning
+     to the top keeps the brand intact; overflow if any is at the bottom
+     (the sku/code row) which prints have a bit of slack for. */
+  justify-content: flex-start;
   gap: 0.7mm;
   background: #fff;
   color: #000;
   font-family: Arial, sans-serif;
+  /* Tight leading for the whole label so each row only claims the space
+     it needs. Previously .plabel's inherited 1.35 line-height added ~4 px
+     of padding per row that pushed the brand out of the printable area. */
+  line-height: 1.1;
+  overflow: hidden;
 }
 
 .mini-brand {
@@ -753,6 +765,12 @@ table.heat { width: 100%; min-width: 640px; border-collapse: separate; border-sp
   font-weight: 700;
   text-align: center;
   width: 100%;
+  /* Explicit tight leading — defends against a parent stylesheet that
+     might restore a looser line-height and silently clip the brand. */
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mini-row {
