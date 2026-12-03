@@ -816,9 +816,23 @@ table.heat { width: 100%; min-width: 640px; border-collapse: separate; border-sp
 .mini-strike {
   font-size: 8px;
   font-weight: 500;
-  color: #555;
+  /* Black (was #555) so thermal and inkjet printers render it clearly;
+     the mid-gray printed as near-invisible on a 50mm thermal label. */
+  color: #000;
   text-decoration: line-through;
-  text-decoration-thickness: 0.5px;
+  /* Explicit 1px (was 0.5px) — browsers round sub-pixel decoration
+     thickness to zero at common print DPIs and the strike disappeared
+     from the printout even though it showed on screen. The thicker
+     line also matches thermal printer dot density so it prints as a
+     clean, uniform bar through the MRP. */
+  text-decoration-thickness: 1px;
+  text-decoration-color: #000;
+  /* Force exact colour in print (Chrome/Edge drop `color` on `print` by
+     default to save ink unless this hint is set). Without it, Chrome
+     may collapse the near-black text to a lighter shade that no longer
+     carries a visible strikethrough on cheap thermal rolls. */
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
 }
 .mini-sell {
   font-size: 13px;
@@ -844,6 +858,17 @@ table.heat { width: 100%; min-width: 640px; border-collapse: separate; border-sp
 }
 
 @media print {
+
+  /* Named @page for thermal labels. The main print block above sets
+     @page { size: A4 } for invoices; a bare @page here would clobber
+     that globally. Scoping with `page: thermal` on the label container
+     keeps invoices on A4 while the thermal label prints on its own
+     50 × 25 mm sheet. Without this the browser lays a 50mm label on an
+     A4 sheet and still reserves A4-sized header / footer strips for the
+     document title + URL — which is what pushed "House of GnanRudh" off
+     the top of the printed label. */
+  @page thermal { size: 50mm 25mm; margin: 0; }
+  #docDlg:has(.plabels.thermal), .plabels.thermal { page: thermal; }
 
   body:has(#docDlg[open] .plabels.thermal) {
     width: 50mm !important;

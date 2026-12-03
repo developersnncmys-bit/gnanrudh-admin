@@ -219,6 +219,31 @@ function App() {
     document.title = `${t ? t.textContent : 'Admin'} · ${SETTINGS.store.name}`;
   });
 
+  // Chrome injects document.title into the printed page header. On a 25mm
+  // thermal label that header steals most of the vertical space and clips
+  // the label's own brand name off the top. Blank the title for the print
+  // cycle whenever a thermal label is on screen, then restore it. Covers
+  // both the "Print" button in the doc dialog and a direct Ctrl+P.
+  useEffect(() => {
+    let saved = null;
+    const onBefore = () => {
+      if (!document.querySelector('#docDlg[open] .plabels.thermal')) return;
+      saved = document.title;
+      document.title = '';
+    };
+    const onAfter = () => {
+      if (saved === null) return;
+      document.title = saved;
+      saved = null;
+    };
+    window.addEventListener('beforeprint', onBefore);
+    window.addEventListener('afterprint', onAfter);
+    return () => {
+      window.removeEventListener('beforeprint', onBefore);
+      window.removeEventListener('afterprint', onAfter);
+    };
+  }, []);
+
   // Back/forward navigation + legacy hash redirect (one-time)
   useEffect(() => {
     // If someone lands on a legacy #/orders URL, rewrite it to /orders once.
