@@ -200,17 +200,58 @@ export const queue = () => ({
   reviews: reviews.filter((r) => r.status === 'Pending').length,
   drafts: products.filter((p) => p.status === 'Draft').length,
   webhook: shipLog.filter((s) => s.webhook !== 'Received').length,
-  // PERF: dashboard uses the denormalised variant.stock field for the
-  // OOS badge instead of the live piecesOf() count. piecesOf() is
-  // accurate but forces the entire `pieces` collection (4000+ rows at
-  // 1.5 s/page) to download before the dashboard can render. On a
-  // large catalogue that was adding 10+ seconds to first paint. The
-  // denormalised stock can drift when the admin receives/ships without
-  // a full resync, but it's correct within minutes and the dashboard
-  // OOS card is a glanceable signal — the Inventory page still uses
-  // piecesOf() for the authoritative view.
-  oos: products.filter((p) => p.status === 'Active' && p.variants.some((v) => (Number(v.stock) || 0) === 0)).length,
+  // OOS badge: count of Active products with at least one zero-stock colour
+  // variant. Prefers the live `pieces` collection (same authoritative source
+  // the Inventory page's "Sold out" KPI uses) so the sidebar badge agrees
+  // with the Inventory tile instead of drifting from the stale `v.stock`
+  // denormalisation on the Product doc. One pass builds a vid→in-stock-count
+  // map so we don't rescan all pieces for every variant check below —
+  // O(pieces) + O(variants) instead of O(variants × pieces).
+  //
+  // Falls back to `v.stock` when pieces hasn't hydrated yet (cold dashboard
+  // paint, before the slice lazy-loads) so the badge still shows a
+  // reasonable number; it re-settles to the authoritative count once
+  // pieces land and queue() is re-called on the next render tick.
+  oos: (() => {
+    if (!pieces.length) {
+      return products.filter((p) => p.status === 'Active' && p.variants.some((v) => (Number(v.stock) || 0) === 0)).length;
+    }
+    const inStockByVid = Object.create(null);
+    for (const u of pieces) {
+      if (u.status === 'In stock') inStockByVid[u.vid] = (inStockByVid[u.vid] || 0) + 1;
+    }
+    return products.filter((p) => p.status === 'Active' && p.variants.some((v) => (inStockByVid[v.id] || 0) === 0)).length;
+  })(),
   ready: orders.filter((o) => o.status === 'Label generated').length,
+  // Total units currently in stock across the LIVE catalogue (Hidden
+  // products are excluded, matching how the Inventory page's "Units in
+  // stock" KPI tile aggregates — see inventoryRows() which filters to
+  // p.status !== 'Hidden'). Earlier version counted every piece in the
+  // collection, including ones attached to archived products, which
+  // drifted the sidebar badge away from the Inventory tile by whatever
+  // stock an admin had archived.
+  //
+  // Implementation: one O(products) pass collects the set of visible vids
+  // (and, as a fallback path when pieces hasn't hydrated, also sums the
+  // denormalised v.stock on those products). Then one O(pieces) pass
+  // counts only pieces whose vid is in that visible set.
+  inStock: (() => {
+    const visibleVids = new Set();
+    let fallbackTotal = 0;
+    for (const p of products) {
+      if (p.status === 'Hidden') continue;
+      for (const v of p.variants) {
+        visibleVids.add(v.id);
+        fallbackTotal += Number(v.stock) || 0;
+      }
+    }
+    if (!pieces.length) return fallbackTotal;
+    let n = 0;
+    for (const u of pieces) {
+      if (u.status === 'In stock' && visibleVids.has(u.vid)) n += 1;
+    }
+    return n;
+  })(),
 });
 
 export const notifications = [
@@ -222,7 +263,7 @@ export const notifications = [
 export const NAV = [
   ['Overview', [['dashboard', 'Dashboard', 'dash'], ['analytics', 'Analytics', 'analytics'], ['insights', 'Product insights', 'insights'], ['reports', 'Reports', 'dl']]],
   ['Sales', [['orders', 'Orders', 'orders', (q) => q.pending + q.ndr, true], ['pos', 'In-store sale', 'barcode'], ['packing', 'Packing', 'pack', (q) => q.ready], ['returns', 'Returns', 'returns', (q) => q.retReview + q.retRefund], ['shipping', 'Shipping', 'ship', (q) => q.webhook]]],
-  ['Catalogue', [['products', 'Products', 'products'], ['categories', 'Categories', 'category'], ['occasions', 'Occasions', 'marketing'], ['priceRanges', 'Shop by price', 'coupon'], ['inventory', 'Inventory', 'inventory', (q) => q.oos, true], ['barcodes', 'Barcodes and stock', 'barcode']]],
+  ['Catalogue', [['products', 'Products', 'products'], ['categories', 'Categories', 'category'], ['occasions', 'Occasions', 'marketing'], ['priceRanges', 'Shop by price', 'coupon'], ['inventory', 'Inventory', 'inventory', (q) => q.inStock], ['barcodes', 'Barcodes and stock', 'barcode']]],
   ['Customers', [['customers', 'Customers', 'customers'], ['reviews', 'Reviews', 'reviews', (q) => q.reviews]]],
   ['Content and offers', [['coupons', 'Coupons', 'coupon'], ['journal', 'Journal', 'journal'], ['storefront', 'Storefront pages', 'page']]],
   ['Admin', [['settings', 'Settings', 'settings']]],

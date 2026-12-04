@@ -928,6 +928,18 @@ PAGES.reports = () => {
     const totalValue = rows.reduce((a, r) => a + r.value, 0);
     const lowCount = rows.filter((r) => r.health === 'low').length;
     const outCount = rows.filter((r) => r.health === 'out').length;
+    // Mirrors PAGES.inventory — same channel split so the Reports tab
+    // and the Inventory page show the same two "Sold, 30d" numbers.
+    let soldStore30 = 0;
+    let soldWeb30 = 0;
+    for (const u of pieces) {
+      if (!['Sold', 'Shipped'].includes(u.status)) continue;
+      if (daysFrom(u.at) < -30) continue;
+      const o = u.oid ? ORD[u.oid] : null;
+      if (!o) continue;
+      if (isWebsiteOrder(o)) soldWeb30 += 1;
+      else soldStore30 += 1;
+    }
     const byCat = {};
     rows.forEach((r) => {
       const name = CAT[r.p.cat]?.name || 'Uncategorised';
@@ -940,6 +952,8 @@ PAGES.reports = () => {
       ${kpi('Stock value', inrS(totalValue), '<span class="faint">at current MRP</span>')}
       ${kpi('Low stock', nf.format(lowCount), `<span class="faint">1 to ${LOW_STOCK} pieces left</span>`)}
       ${kpi('Sold out', nf.format(outCount), '<span class="faint">live, no pieces</span>')}
+      ${kpi('Sold in-store, 30d', nf.format(soldStore30), '<span class="faint">pieces handed over at the counter</span>')}
+      ${kpi('Sold on website, 30d', nf.format(soldWeb30), '<span class="faint">pieces shipped from online orders</span>')}
     </div>
     <p class="note n-info" style="margin:12px 0">Inventory is a live snapshot — the date range above doesn't apply.</p>
     <section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">Stock value by category</h2></div>${exportBtn('inventory-by-category')}</div><div class="panel-body">${Object.keys(byCat).length ? hbars(Object.entries(byCat).map(([label, data]) => ({ label, value: data.value, sub: `${nf.format(data.units)} units` })).sort((a, b) => b.value - a.value), { fmt: inrS }) : '<p class="empty"><strong>No stock yet</strong></p>'}</div></section>
@@ -1415,12 +1429,30 @@ PAGES.inventory = () => {
   const totalUnits = rows.reduce((a, r) => a + r.inStock, 0);
   const lowCount = rows.filter((r) => r.health === 'low').length;
   const outCount = rows.filter((r) => r.health === 'out').length;
+  // Pieces sold in the last 30 days, split by channel. Every piece has
+  // a Sold / Shipped timestamp on `at` and an `oid` pointing back at the
+  // order — look up that order in ORD and use the same isStoreOrder /
+  // isWebsiteOrder predicates the Reports page uses so the two surfaces
+  // reconcile. Pieces whose order was deleted (ORD[oid] missing) fall
+  // out — rare, and they'd skew the split either way otherwise.
+  let soldStore30 = 0;
+  let soldWeb30 = 0;
+  for (const u of pieces) {
+    if (!['Sold', 'Shipped'].includes(u.status)) continue;
+    if (daysFrom(u.at) < -30) continue;
+    const o = u.oid ? ORD[u.oid] : null;
+    if (!o) continue;
+    if (isWebsiteOrder(o)) soldWeb30 += 1;
+    else soldStore30 += 1;
+  }
   return `<div class="page-head"><div><h1 class="h1">Inventory</h1><p class="lede">Live stock across every colour variant, aggregated from the barcoded pieces. Low and out-of-stock variants are flagged so the store never shows a product it can’t ship.</p></div></div>
-    <div class="kpis" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px">
+    <div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:16px">
       <div class="kpi"><div class="kpi-label">Units in stock</div><div class="kpi-val">${nf.format(totalUnits)}</div><div class="kpi-foot"><span class="faint">${plural(rows.length, 'variant')}</span></div></div>
       <div class="kpi"><div class="kpi-label">Stock value</div><div class="kpi-val">${inrS(totalValue)}</div><div class="kpi-foot"><span class="faint">at current MRP</span></div></div>
       <div class="kpi"><div class="kpi-label">Low stock</div><div class="kpi-val ${lowCount ? 't-warn' : ''}">${nf.format(lowCount)}</div><div class="kpi-foot"><span class="faint">1 to ${LOW_STOCK} in stock</span></div></div>
       <div class="kpi"><div class="kpi-label">Sold out</div><div class="kpi-val ${outCount ? 't-bad' : ''}">${nf.format(outCount)}</div><div class="kpi-foot"><span class="faint">live on the store but no pieces</span></div></div>
+      <div class="kpi"><div class="kpi-label">Sold in-store, 30d</div><div class="kpi-val">${nf.format(soldStore30)}</div><div class="kpi-foot"><span class="faint">pieces handed over at the counter</span></div></div>
+      <div class="kpi"><div class="kpi-label">Sold on website, 30d</div><div class="kpi-val">${nf.format(soldWeb30)}</div><div class="kpi-foot"><span class="faint">pieces shipped from online orders</span></div></div>
     </div>
     ${listView('inventory', {
       rows, noun: 'variant', placeholder: 'Product, colour or SKU', minWidth: 1180, open: 'product', pageSize: 15,

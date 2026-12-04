@@ -42,6 +42,33 @@ import ExcelJS from 'exceljs';
 /* Fire-and-forget: run an API call in the background, toast on failure. */
 const sync = (promise, label) => Promise.resolve().then(() => promise).catch((err) => toast(`Failed to ${label || 'save'}: ${err.message}`));
 
+/* Server-response merge for a single piece move. Replaces the
+   three-collection refetch (pieces + movements + products) that every
+   restock / write-off / return step used to trigger. Keeps the local
+   `pieces` row + PIECE index in sync with the server, and adjusts the
+   owning variant's denormalised `stock` so the Inventory / Products
+   KPIs settle instantly without a round-trip. `toStatus` lets the
+   caller tell us the direction (In stock ↔ anything else) so we don't
+   have to re-read the old status from local state. */
+function mergePieceAndBumpStock(serverPiece, toStatus) {
+  if (!serverPiece || !serverPiece._id) return;
+  const code = serverPiece._id;
+  const prev = PIECE[code];
+  const prevStatus = prev?.status;
+  const merged = { ...prev, ...serverPiece, id: code, code };
+  const idx = pieces.findIndex((u) => (u.code || u.id) === code);
+  if (idx >= 0) Object.assign(pieces[idx], merged);
+  else pieces.push(merged);
+  PIECE[code] = idx >= 0 ? pieces[idx] : merged;
+  // Keep variant.stock aligned with the "In stock" transition direction
+  // — the denormalised field the Products list + Inventory KPIs read.
+  if (prevStatus === toStatus) return;
+  const ref = varRef(serverPiece.vid);
+  if (!ref) return;
+  const delta = (toStatus === 'In stock' ? 1 : 0) - (prevStatus === 'In stock' ? 1 : 0);
+  if (delta) ref.v.stock = Math.max(0, (Number(ref.v.stock) || 0) + delta);
+}
+
 const CHECK_ACTS = ['toggleCoupon', 'toggleCat'];
 
 /* ---------- Toast ---------- */
@@ -559,12 +586,31 @@ function saveProduct(publish, rerender, { keepOpen = false, silentSuccess = fals
   delete payload.id;
   payload.variants = p.variants.map((v) => { const { stock, ...rest } = v; return rest; });
   const saveCall = wasNew ? api.products.create({ _id: p.id, ...payload }) : api.products.update(p.id, payload);
-  // On failure, roll back the optimistic change so the UI matches the server:
-  // new products are spliced out entirely; edits re-fetch the untouched doc so
-  // the local draft (e.g. a deleted variant) doesn't linger until the next reload.
+  // PERF: both the PATCH and POST routes return the saved document, so we
+  // merge it into local state and skip refresh('products'). The full-list
+  // refetch paginates the whole catalogue (500 rows/page, 3 parallel) and
+  // added 2–5 s of visible lag after every save on a 500+ product shop —
+  // all for data the admin already saw via the optimistic update above.
+  // On failure the optimistic change is rolled back: new products are
+  // spliced out entirely; edits re-fetch THAT product only (single GET,
+  // not a paginated list) so the local draft (e.g. a deleted variant)
+  // doesn't linger until the next full reload.
   return saveCall
-    .then(() => refresh('products'))
-    .then(() => { rerender(); return true; })
+    .then((serverDoc) => {
+      if (serverDoc && serverDoc._id) {
+        const merged = { ...serverDoc, id: serverDoc._id };
+        const idx = products.findIndex((x) => x.id === merged.id);
+        if (idx >= 0) {
+          Object.assign(products[idx], merged);
+          PROD[merged.id] = products[idx];
+        } else {
+          products.unshift(merged);
+          PROD[merged.id] = merged;
+        }
+      }
+      rerender();
+      return true;
+    })
     .catch((err) => {
       if (wasNew) {
         const i = products.findIndex((x) => x.id === p.id);
@@ -575,7 +621,17 @@ function saveProduct(publish, rerender, { keepOpen = false, silentSuccess = fals
         p.id = 'new';
         rerender();
       } else {
-        refresh('products').then(() => rerender()).catch(() => {});
+        api.products.get(p.id)
+          .then((fresh) => {
+            if (fresh && fresh._id) {
+              const merged = { ...fresh, id: fresh._id };
+              const idx = products.findIndex((x) => x.id === merged.id);
+              if (idx >= 0) Object.assign(products[idx], merged);
+              PROD[merged.id] = products[idx >= 0 ? idx : 0];
+              rerender();
+            }
+          })
+          .catch(() => { /* leave the optimistic state; admin can retry */ });
       }
       toast(`Failed to save product: ${err.message}`);
       throw err;
@@ -808,13 +864,13 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
     cartRemindBulk: () => sendReminder(lvSelected('carts').map((id) => AB[id])),
     cartRemindProduct: (el) => sendReminder(abCarts.filter((a) => a.pids.includes(el.dataset.id) && a.status === 'Not contacted'), () => insightDrawer(el.dataset.id)),
     setTabLink: (el, e) => { e.preventDefault(); setSetTab(el.dataset.v); navigate('/settings'); },
-    // "View store" opens the live Vercel deployment in a new tab. The
-    // URL is pinned here (not read from Settings) because the Settings
-    // field still holds a legacy custom-domain that doesn't resolve —
-    // change this one line when a real production domain is live.
+    // "View store" opens the live storefront in a new tab. URL is pinned
+    // here (not read from Settings) because the Settings field still holds
+    // a legacy custom-domain string that doesn't resolve — change this one
+    // line if the production domain moves again.
     viewStore: (el, e) => {
       e.preventDefault();
-      window.open('https://gnanrudh-website.vercel.app/', '_blank', 'noopener');
+      window.open('https://houseofgnanrudh.com/', '_blank', 'noopener');
     },
     exportExcel: (el) => exportList(routeRef.current, el.dataset.what === 'segment' ? 'customers' : el.dataset.what),
     exportSelected: () => exportList(routeRef.current, null, true),
@@ -3038,9 +3094,20 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       if (!qty) return toast('Enter a number above zero.');
       try {
         const r = await api.pieces.receive({ pid: p.id, vid, qty, note: vals_.n || 'Received from the weaver' });
-        await refresh('pieces');
-        await refresh('products');
-        toast(`${plural(r.created?.length || qty, 'piece')} received. ${plural(r.created?.length || qty, 'label')} ready to print.`);
+        // PERF: the /pieces/receive route returns { created: [piece, ...] }
+        // with the exact rows it inserted. Merge them into local state and
+        // bump variant.stock by n instead of calling refresh('pieces') +
+        // refresh('products') — which paginates the full pieces collection
+        // (thousands of rows, 1.5 s per page) and the full products list
+        // for a known delta we already have in hand.
+        const created = Array.isArray(r.created) ? r.created : [];
+        for (const raw of created) {
+          const u = { ...raw, id: raw._id, code: raw._id };
+          pieces.push(u);
+          PIECE[u.code] = u;
+        }
+        v.stock = (Number(v.stock) || 0) + (created.length || qty);
+        toast(`${plural(created.length || qty, 'piece')} received. ${plural(created.length || qty, 'label')} ready to print.`);
         renderPage(); renderNav();
       } catch (err) { toast(`Failed to receive stock: ${err.message}`); }
     },
@@ -3188,8 +3255,15 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
     pieceRestock: async (el) => {
       const code = el.dataset.id;
       try {
-        await api.pieces.move(code, { to: 'In stock', note: 'Inspected after return, restocked', by: 'Surekha', oid: null });
-        await refresh('pieces'); await refresh('movements'); await refresh('products');
+        // PERF: /pieces/:code/move returns the updated piece. Merge it
+        // locally and bump the affected variant's stock instead of
+        // calling three full refreshes (pieces + movements + products).
+        // The old path paginated the entire pieces collection after a
+        // single-row status flip — thousands of rows reloaded for a
+        // delta of one. Movements is lazy-loaded; a next-tick visit to
+        // the movements tab will refetch on its own if stale.
+        const u = await api.pieces.move(code, { to: 'In stock', note: 'Inspected after return, restocked', by: 'Surekha', oid: null });
+        mergePieceAndBumpStock(u, 'In stock');
         toast(`${code} is back on the shelf.`); closeDrawer(); renderPage(); renderNav();
       } catch (err) { toast(`Failed to restock: ${err.message}`); }
     },
@@ -3199,8 +3273,8 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       const v = await ask({ title: `Write off ${code}?`, text: 'This piece is removed from stock. The movement is logged.', ok: 'Write off', danger: true, fields: [{ id: 'r', label: 'Reason', type: 'area', required: true, placeholder: 'Damaged, lost, sampled, etc.' }] });
       if (!v) return;
       try {
-        await api.pieces.move(code, { to: 'Written off', note: v.r, by: 'Surekha' });
-        await refresh('pieces'); await refresh('movements'); await refresh('products');
+        const u = await api.pieces.move(code, { to: 'Written off', note: v.r, by: 'Surekha' });
+        mergePieceAndBumpStock(u, 'Written off');
         toast(`${code} written off.`); closeDrawer(); renderPage(); renderNav();
       } catch (err) { toast(`Failed to write off: ${err.message}`); }
     },
@@ -3235,10 +3309,32 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       const partial = codes.length < o.items.length;
       const oInStore = String(o.source || '') !== 'Storefront';
       try {
-        await api.pieces.shipOrder(o.id, codes);
-        await api.orders.ship(o.id);
+        // PERF: both endpoints already return server-authoritative docs
+        // (shipped pieces + updated order). Merge them locally instead
+        // of firing four full-collection refreshes (pieces, orders,
+        // shipping, movements). The old path was adding 5–10 s of
+        // visible lag after every ship — refetching thousands of
+        // piece rows and the full orders list for a delta we already
+        // held in our two responses.
+        const shipRes = await api.pieces.shipOrder(o.id, codes);
+        const shippedPieces = Array.isArray(shipRes?.shipped) ? shipRes.shipped : [];
+        const serverOrder = await api.orders.ship(o.id);
         recordShipped(o, codes);
-        await refresh('pieces'); await refresh('orders'); await refresh('shipping'); await refresh('movements');
+        if (serverOrder && serverOrder._id) {
+          const merged = { ...serverOrder, id: serverOrder._id };
+          const idx = orders.findIndex((x) => x.id === merged.id);
+          if (idx >= 0) Object.assign(orders[idx], merged);
+          else orders.unshift(merged);
+          ORD[merged.id] = orders[idx >= 0 ? idx : 0];
+        }
+        for (const raw of shippedPieces) {
+          if (!raw || !raw._id) continue;
+          const merged = { ...(PIECE[raw._id] || {}), ...raw, id: raw._id, code: raw._id };
+          const idx = pieces.findIndex((x) => (x.code || x.id) === raw._id);
+          if (idx >= 0) Object.assign(pieces[idx], merged);
+          else pieces.push(merged);
+          PIECE[raw._id] = idx >= 0 ? pieces[idx] : merged;
+        }
         toast(partial
           ? `${o.id}: ${oInStore ? 'handed over' : 'shipped'} ${codes.length} of ${o.items.length} items. Remaining items stay reserved on the order.`
           : `${o.id} ${oInStore ? 'handed to the customer' : 'marked as shipped'}. Its pieces now show as sold in stock.`);
@@ -3456,9 +3552,18 @@ export function handleScan(raw, { navigate, renderPage, renderNav, source, ref }
   if (u.status === 'Reserved' && u.oid && u.oid !== ord.id) { setPackFb('bad', `${u.code || u.id} is reserved for ${u.oid}. Put it back.`); beep(false); scanStats.wrong += 1; renderPage?.(); return; }
   // Move → Packed (and Reserved first if needed).
   sync((async () => {
-    if (u.status === 'In stock') await api.pieces.move(u.code || u.id, { to: 'Reserved', note: `Picked at the packing bench for ${ord.id}`, by: 'Packing bench', oid: ord.id });
-    await api.pieces.move(u.code || u.id, { to: 'Packed', note: `Scanned at the packing bench for ${ord.id}`, by: 'Packing bench' });
-    await refresh('pieces');
+    if (u.status === 'In stock') {
+      const resv = await api.pieces.move(u.code || u.id, { to: 'Reserved', note: `Picked at the packing bench for ${ord.id}`, by: 'Packing bench', oid: ord.id });
+      mergePieceAndBumpStock(resv, 'Reserved');
+    }
+    const packed = await api.pieces.move(u.code || u.id, { to: 'Packed', note: `Scanned at the packing bench for ${ord.id}`, by: 'Packing bench' });
+    // PERF: use the move endpoint's response to update the local piece
+    // instead of refresh('pieces') on every scan. Scanning 10 pieces for
+    // one order used to fire 10 full /pieces list refetches — one per
+    // scan — and each one re-downloaded the entire piece collection,
+    // which on a shop with a few thousand pieces added several seconds
+    // of lag per scan and stacked up a long network queue.
+    mergePieceAndBumpStock(packed, 'Packed');
     pstate.got[idx] = u.code || u.id;
     if (!pstate.include) pstate.include = {};
     pstate.include[idx] = true; // newly scanned items default to "ship it"
