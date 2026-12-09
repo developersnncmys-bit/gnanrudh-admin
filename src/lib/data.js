@@ -16,8 +16,9 @@ export let STORE_STATE = 'Andhra Pradesh';
 
 // First 2 digits of an Indian GSTIN encode the registered state. The
 // `docInvoice` and `gstLines` helpers compare the delivery-address
-// state against STORE_STATE to decide CGST+SGST vs IGST — so getting
-// this wrong splits revenue to the wrong state in GSTR-1.
+// state against STORE_STATE to decide intra- vs inter-state supply
+// (the UI shows a single "GST" line either way) — getting this wrong
+// still routes revenue to the wrong state in GSTR-1, so keep it accurate.
 const GSTIN_STATE_BY_CODE = {
   '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab',
   '04': 'Chandigarh', '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi',

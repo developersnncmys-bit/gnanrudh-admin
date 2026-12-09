@@ -468,7 +468,7 @@ dialog::backdrop { background: rgba(28, 26, 32, .42); }
 .inv-label { display: block; font-size: 10.5px; font-weight: 500; color: var(--inv-muted); margin-bottom: 3px; }
 .inv-meta strong { font-size: 13px; font-weight: 700; }
 
-.inv-parties { margin-top: 18px; display: grid; grid-template-columns: 1fr 1fr 1.1fr; gap: 14px; }
+.inv-parties { margin-top: 18px; display: grid; grid-template-columns: 1fr; gap: 14px; }
 .inv-card { border: 1px solid var(--inv-rule); border-radius: 12px; padding: 14px 16px; }
 .inv-card h3 { font-size: 11.5px; font-weight: 700; color: var(--inv-crimson); margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
 .inv-card h3::before { content: ""; width: 7px; height: 7px; background: var(--inv-gold); transform: rotate(45deg); }
@@ -488,7 +488,7 @@ dialog::backdrop { background: rgba(28, 26, 32, .42); }
 .inv-t tbody tr + tr td { border-top: 1px solid var(--inv-rule); }
 .inv-t tbody td:first-child { text-align: center; color: var(--inv-muted); }
 .inv-t tbody td.l { text-align: left; }
-.inv-item-name { font-weight: 700; font-size: 13px; color: var(--inv-ink); }
+.inv-item-name { font-weight: 700; font-size: 11px; color: var(--inv-ink); }
 .inv-item-sub { color: var(--inv-muted); font-size: 11px; margin-top: 3px; display: flex; gap: 6px; flex-wrap: wrap; }
 .inv-chip { padding: 1px 8px; border-radius: 999px; background: #F6EFEF; color: #6A4A4F; font-weight: 600; font-size: 10.5px; }
 .inv-t td.inv-amt { font-weight: 700; }
@@ -503,17 +503,17 @@ dialog::backdrop { background: rgba(28, 26, 32, .42); }
 .inv-totals .inv-row { display: flex; justify-content: space-between; padding: 6px 4px; }
 .inv-totals .inv-row span:first-child { color: var(--inv-muted); }
 .inv-totals .inv-row + .inv-row { border-top: 1px dashed var(--inv-rule); }
-.inv-grand { margin-top: 10px; padding: 16px 18px; border-radius: 12px; color: #fff; background: linear-gradient(135deg, var(--inv-crimson), var(--inv-crimson-deep)); display: flex; justify-content: space-between; align-items: center; }
+.inv-grand { margin-top: 10px; padding: 16px 18px; border-radius: 12px; color: #fff; background: linear-gradient(135deg, var(--inv-crimson), var(--inv-crimson-deep)); display: flex; justify-content: space-between; align-items: center; font-family: 'Lora', Georgia, serif; }
 .inv-grand .inv-t-label { font-weight: 600; font-size: 12px; opacity: .92; }
 .inv-grand .inv-t-label small { display: block; font-size: 10px; font-weight: 500; opacity: .8; }
-.inv-grand strong { font-size: 24px; font-weight: 800; letter-spacing: -.4px; }
+.inv-grand strong { font-size: 26px; font-weight: 700; letter-spacing: -.2px; }
 
-.inv-thanks { margin: 28px 0 0; padding: 26px 40px; color: #fff; text-align: center; background:
+.inv-thanks { margin: 16px 0 0; padding: 14px 40px; color: #fff; text-align: center; background:
   radial-gradient(120% 140% at 50% 0%, rgba(255,255,255,.08), transparent 60%), var(--inv-crimson); }
-.inv-thanks .inv-orn { color: var(--inv-gold); font-size: 14px; letter-spacing: 6px; }
-.inv-thanks h3 { font-size: 24px; font-weight: 800; letter-spacing: -.4px; margin: 4px 0 0; }
-.inv-thanks p { max-width: 58ch; margin: 8px auto 0; font-size: 12.5px; color: #F6E6E3; }
-.inv-thanks .inv-sign { margin-top: 10px; font-style: italic; font-weight: 500; color: #EBCB8B; }
+.inv-thanks .inv-orn { color: var(--inv-gold); font-size: 12px; letter-spacing: 5px; }
+.inv-thanks h3 { font-size: 19px; font-weight: 800; letter-spacing: -.3px; margin: 2px 0 0; }
+.inv-thanks p { max-width: 58ch; margin: 4px auto 0; font-size: 12px; color: #F6E6E3; line-height: 1.4; }
+.inv-thanks .inv-sign { margin-top: 6px; font-style: italic; font-weight: 500; color: #EBCB8B; font-size: 11.5px; }
 
 .inv-foot { padding: 22px 40px 18px; display: grid; grid-template-columns: 1.5fr 1fr; gap: 28px; align-items: end; }
 .inv-foot h4 { font-size: 11.5px; font-weight: 700; margin: 0 0 6px; }
@@ -566,19 +566,77 @@ dialog::backdrop { background: rgba(28, 26, 32, .42); }
   .inv-table-wrap { overflow: visible; }
   .inv-t { min-width: 0; }
   .inv-summary, .inv-thanks, .inv-foot { break-inside: avoid; }
-  .inv-mast { padding: 16px 30px 14px; }
-  .inv-logo { width: 100px; height: 100px; }
-  .inv-body { padding: 18px 30px 0; }
-  .inv-parties { margin-top: 12px; }
-  .inv-card { padding: 11px 14px; }
-  .inv-table-wrap { margin-top: 14px; }
-  .inv-t tbody td { padding: 12px; }
-  .inv-summary { margin-top: 14px; }
-  .inv-thanks { margin-top: 18px; padding: 16px 30px; }
-  .inv-thanks h3 { font-size: 20px; }
-  .inv-foot { padding: 14px 30px 10px; }
-  .inv-signatory .inv-line { height: 36px; }
-  .inv-contact { margin: 0 30px; padding: 9px 0 10px; }
+  /* PRINT-01: shrink-to-fit A4. The invoice template packs a lot of
+     chrome (letterhead, ornament border, Billed-to card, items table,
+     Amount-in-words, totals grid, Thank-you card, Care notes, signatory,
+     footer). Without these tighter paddings a single-line order spills
+     onto a second page with ~40 % content, looking broken. These values
+     were chosen so a 1–3 item invoice fits one A4 sheet and a 4–6 item
+     invoice splits cleanly before the Thank-you card. */
+  /* PRINT-02: Chrome's print preview iframe sometimes renders narrower
+     than the (max-width: 720px) mobile breakpoint, which collapses the
+     mast to a 2-column layout and drops the Tax-invoice block onto its
+     own row below the brand. Force the 3-column layout + right-aligned
+     inv-doc here so the preview (and the actual paper output) always
+     show the invoice number in the top-right of the letterhead. */
+  .inv-mast { padding: 10px 28px 10px; grid-template-columns: auto 1fr auto !important; align-items: start; }
+  .inv-doc { grid-column: auto !important; text-align: right !important; }
+  .inv-logo { width: 80px; height: 80px; }
+  .inv-body { padding: 10px 28px 0; }
+  .inv-parties { margin-top: 10px; }
+  .inv-card { padding: 8px 12px; }
+  .inv-card h3 { margin-bottom: 4px; }
+  .inv-table-wrap { margin-top: 10px; }
+  .inv-t thead th { padding-top: 8px; padding-bottom: 8px; }
+  .inv-t tbody td { padding: 8px 12px; }
+  .inv-summary { margin-top: 10px; }
+  .inv-words, .inv-pay, .inv-totals { padding: 10px 14px; }
+  .inv-grand { padding: 12px 14px; }
+  .inv-thanks { margin-top: 8px; padding: 8px 28px; }
+  .inv-thanks h3 { font-size: 14px; margin-top: 0; }
+  .inv-thanks .inv-orn { font-size: 10px; letter-spacing: 4px; }
+  .inv-thanks p { font-size: 10px; margin-top: 2px; line-height: 1.3; }
+  .inv-thanks .inv-sign { margin-top: 3px; font-size: 9.5px; }
+  .inv-foot { padding: 8px 28px 6px; gap: 20px; }
+  .inv-foot h4 { font-size: 10px; margin-bottom: 4px; }
+  .inv-foot ul { font-size: 9.5px; line-height: 1.3; }
+  .inv-foot li { margin-bottom: 2px; }
+  .inv-signatory .inv-for { font-size: 9.5px; }
+  .inv-signatory strong { font-size: 10px; }
+  .inv-signatory .inv-line { height: 22px; margin: 2px 0 3px auto; }
+  .inv-contact { margin: 0 28px; padding: 5px 0 6px; font-size: 9.5px; }
+  /* PRINT-03: shrink the letterhead typography. The brand name alone
+     was 25 px on screen — paired with address + phone + email + GSTIN
+     it ate ~40 px of vertical space that we can win back for the body. */
+  .inv-brand-name { font-size: 18px; }
+  .inv-brand-tag { font-size: 10.5px; margin-top: 2px; }
+  .inv-brand-line { font-size: 10px; margin-top: 1px; }
+  .inv-seller { margin-top: 5px; font-size: 10px; line-height: 1.35; }
+  .inv-doc h2 { font-size: 11px; }
+  .inv-no { font-size: 17px; }
+  .inv-copy { font-size: 10px; }
+  .inv-pill { margin-top: 6px; padding: 3px 9px; font-size: 10px; }
+  .inv-doc-meta { font-size: 10px !important; margin-top: 6px !important; }
+  /* PRINT-04: slim the two ornamental zari borders (one above body,
+     one below footer). 14 px each on screen; 8 px in print saves 12 px. */
+  .inv-zari { height: 8px; }
+  /* PRINT-05: items table + totals. The default table body uses
+     inherited 12 px; dropping to 10.5 px per cell + tighter row padding
+     reclaims noticeable space on multi-line orders. */
+  .inv-t { font-size: 10.5px; }
+  .inv-t thead th { font-size: 10px; padding: 6px 10px; }
+  .inv-t tbody td { padding: 6px 10px; }
+  .inv-t .inv-sub { font-size: 9px; }
+  .inv-card h3 { font-size: 10.5px; margin-bottom: 3px; }
+  .inv-card .inv-name { font-size: 11.5px; }
+  .inv-card p, .inv-card dd { font-size: 10.5px; }
+  .inv-words p { font-size: 11px; }
+  .inv-pay { font-size: 10.5px; }
+  .inv-totals .inv-row { padding: 4px 4px; font-size: 10.5px; }
+  .inv-grand { padding: 10px 14px; }
+  .inv-grand .inv-t-label { font-size: 10.5px; }
+  .inv-grand .inv-t-label small { font-size: 9px; }
+  .inv-grand strong { font-size: 20px; }
 }
 
 /* ================= Login ================= */

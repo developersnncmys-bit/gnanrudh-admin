@@ -23,6 +23,29 @@ import { getDraftO } from './drawers.js';
 let dashRange = 7;
 export const setDashRange = (v) => { dashRange = v; };
 
+// Sub-rupee-precise money formatter for GST amounts. The default `inr`
+// helper rounds via Math.round, which collapses a ₹0.02 tax (2% on a ₹1
+// order) to ₹0 — exactly the "GST not being displayed" bug the register
+// was showing. When the value carries paise we render 2 dp; whole-rupee
+// amounts keep the clean INR comma formatting. Matches the inrInv helper
+// used by the tax invoice template.
+const inrPrecise = (v) => {
+  const n = Number(v) || 0;
+  const hasPaise = Math.abs(n - Math.round(n)) > 0.005;
+  return hasPaise ? `₹${n.toFixed(2)}` : inr(Math.round(n));
+};
+
+// Product prices are tax-inclusive, so the displayable order total is
+// sub − discount + shipping (no GST added on top). For orders created
+// before the switch to inclusive pricing, the stored `o.total` still
+// carries the old "+GST" value and shouldn't be shown in the UI; this
+// helper recomputes consistently with the Order drawer and the invoice
+// so every surface shows the same number for the same order.
+const effectiveTotal = (o) => Math.max(
+  0,
+  (Number(o?.sub) || 0) - (Number(o?.discount) || 0) + (Number(o?.shipping) || 0),
+);
+
 let setTab = 'store';
 export const setSetTab = (v) => { setTab = v; };
 export const getSetTab = () => setTab;
@@ -178,7 +201,7 @@ PAGES.orders = () => `<div class="page-head"><div><h1 class="h1">Orders</h1><p c
           return first ? prodCell(first, more) : `<span class="faint">Product removed</span>${more}`;
         } },
       { key: 'pay', label: 'Payment', sort: (o) => o.payment?.status, render: (o) => `${pill(o.payment?.status || '—', PAY_TONE[o.payment?.status])}<span class="sub">${esc(o.payment?.method || '—')}</span>` },
-      { key: 'total', label: 'Total', sort: (o) => o.total, align: 'r', render: (o) => `<span class="strong">${inr(o.total)}</span>${o.coupon ? `<span class="sub">${esc(o.coupon)}</span>` : ''}` },
+      { key: 'total', label: 'Total', sort: (o) => effectiveTotal(o), align: 'r', render: (o) => `<span class="strong">${inrPrecise(effectiveTotal(o))}</span>${o.coupon ? `<span class="sub">${esc(o.coupon)}</span>` : ''}` },
       { key: 'ship', label: 'Shipment', render: (o) => (o.ship?.awb ? `${esc(o.ship.courier)}<span class="sub">${o.ship.awb}</span>` : '<span class="faint">—</span>') },
       { key: 'status', label: 'Status', sort: true, render: (o) => `${pill(o.status, ORDER_TONE[o.status], true)}${o.ndr ? `<span class="sub t-bad">${esc(o.ndr)}</span>` : ''}` },
     ],
@@ -310,7 +333,7 @@ PAGES.products = () => `<div class="page-head"><div><h1 class="h1">Products</h1>
         return `<span style="display:inline-flex;gap:4px">${live.map(({ v, n }) => `<span title="${esc(v.colour)}${v.size ? `, ${v.size}` : ''}: ${n} in stock" style="position:relative;display:inline-block">${swv(v, p)}</span>`).join('')}</span><span class="sub ${soldOut ? 't-warn' : ''}">${total} in stock${soldOut ? `, ${soldOut} sold out` : ''}</span>`;
       } },
       { key: 'blouse', label: 'Blouse piece', render: (p) => (CAT[p.cat]?.saree ? (p.blousePiece ? 'Included<span class="sub">Stitching offered</span>' : '<span class="faint">Not included</span>') : '<span class="faint">—</span>') },
-      { key: 'price', label: 'Price', sort: true, align: 'r', render: (p) => `<span class="strong">${inr(p.price)}</span>${p.compareAt ? `<span class="sub"><s>${inr(p.compareAt)}</s></span>` : ''}` },
+      { key: 'price', label: 'Price', sort: true, align: 'r', render: (p) => `<span class="strong">${inrPrecise(p.price)}</span>${p.compareAt ? `<span class="sub"><s>${inrPrecise(p.compareAt)}</s></span>` : ''}` },
       { key: 'rating', label: 'Reviews', sort: (p) => Number(p.rating), render: (p) => (p.reviews ? `★ ${p.rating}<span class="sub">${plural(p.reviews, 'review')}</span>` : '<span class="faint">None yet</span>') },
       {
         key: 'created',
@@ -892,7 +915,7 @@ PAGES.reports = () => {
       const pg = paginate(paidOrders, 'payments');
       return `<section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">Every payment, ${esc(periodLabel)}</h2></div>${exportBtn('payments')}</div>
       <div class="scroll" style="margin-top:12px"><table class="t" style="min-width:900px"><thead><tr><th><span>Date</span></th><th><span>Order</span></th><th><span>Customer</span></th><th><span>Method</span></th><th><span>Status</span></th><th class="r"><span>Amount</span></th></tr></thead><tbody>
-      ${pg.pageRows.length ? pg.pageRows.map((o) => { const c = CUST[o.cid] || { name: 'Guest' }; return `<tr class="click" data-open="order:${o.id}"><td>${esc(dtF.format(new Date(o.placed)))}</td><td><b>${esc(o.id)}</b></td><td>${esc(c.name)}</td><td>${esc(o.payment?.method || '—')}</td><td>${pill(o.payment?.status || '—', PAY_TONE[o.payment?.status])}</td><td class="r strong">${inr(o.total)}</td></tr>`; }).join('') : emptyRow(6)}
+      ${pg.pageRows.length ? pg.pageRows.map((o) => { const c = CUST[o.cid] || { name: 'Guest' }; return `<tr class="click" data-open="order:${o.id}"><td>${esc(dtF.format(new Date(o.placed)))}</td><td><b>${esc(o.id)}</b></td><td>${esc(c.name)}</td><td>${esc(o.payment?.method || '—')}</td><td>${pill(o.payment?.status || '—', PAY_TONE[o.payment?.status])}</td><td class="r strong">${inrPrecise(o.total)}</td></tr>`; }).join('') : emptyRow(6)}
       </tbody></table></div>${pg.pager}</section>`;
     })()}`;
   };
@@ -966,24 +989,12 @@ PAGES.reports = () => {
     })()}`;
   };
 
-  // Sub-rupee-precise money formatter for the GST tables. The default
-  // `inr` helper rounds via Math.round, which collapses a ₹0.02 tax
-  // (what a 2% rate on a ₹1 order produces) to ₹0 — exactly the "GST not
-  // being displayed" bug the register was showing. When the value carries
-  // paise we render 2 dp; whole-rupee amounts keep the clean INR comma
-  // formatting. Matches the inrInv helper used by the tax invoice.
-  const inrTax = (v) => {
-    const n = Number(v) || 0;
-    const hasPaise = Math.abs(n - Math.round(n)) > 0.005;
-    return hasPaise ? `₹${n.toFixed(2)}` : inr(Math.round(n));
-  };
-
   // ── GST register ────────────────────────────────────────────────────
   // Filing-ready view of every taxable transaction in the period. Only
   // paid orders contribute (unpaid orders haven't crystallised a tax
-  // event yet). Split by slab (5 / 12 / 18%) for the summary, and by
-  // intra- vs inter-state for CGST/SGST vs IGST. The per-order register
-  // is the row-level artefact an accountant pulls into GSTR-1.
+  // event yet). Split by slab (5 / 12 / 18%) for the summary; the per-order
+  // register is the row-level artefact an accountant pulls into GSTR-1.
+  // A single consolidated GST amount is shown per order — no state-split.
   const gstBody = () => {
     const paidOrders = inPeriod.filter(paid).sort((a, b) => new Date(b.placed) - new Date(a.placed));
     // Precompute each paid order's gst breakdown once — gstLines does a
@@ -1008,11 +1019,6 @@ PAGES.reports = () => {
     });
     const totalTaxable = rows.reduce((a, r) => a + r.g.taxable, 0);
     const totalTax = rows.reduce((a, r) => a + r.g.tax, 0);
-    const intraRows = rows.filter((r) => r.g.intra);
-    const interRows = rows.filter((r) => !r.g.intra);
-    const cgstTotal = intraRows.reduce((a, r) => a + r.g.tax / 2, 0);
-    const sgstTotal = cgstTotal;
-    const igstTotal = interRows.reduce((a, r) => a + r.g.tax, 0);
     const b2bRows = rows.filter((r) => String(r.o.billingGstin || '').trim());
     const b2bTotal = b2bRows.reduce((a, r) => a + r.g.taxable, 0);
     // Slab aggregate across every row — "5%: 42 orders, ₹X taxable, ₹Y tax".
@@ -1031,29 +1037,25 @@ PAGES.reports = () => {
 
     return `<div class="kpis">
       ${kpi('Taxable value', inrS(totalTaxable), `<span class="faint">${plural(rows.length, 'paid order')}, ${periodLabel}</span>`)}
-      ${kpi('GST collected', inrS(totalTax), `<span class="faint">CGST ${inrS(cgstTotal)} · SGST ${inrS(sgstTotal)} · IGST ${inrS(igstTotal)}</span>`)}
+      ${kpi('GST collected', inrS(totalTax), `<span class="faint">on ${inrS(totalTaxable)} taxable</span>`)}
       ${kpi('B2B invoices', nf.format(b2bRows.length), `<span class="faint">${inrS(b2bTotal)} to GSTIN-registered buyers</span>`)}
-      ${kpi('Intra-state share', totalTax ? `${Math.round(((cgstTotal + sgstTotal) / totalTax) * 100)}%` : '—', `<span class="faint">rest billed as IGST</span>`)}
     </div>
     <section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">GST by slab, ${esc(periodLabel)}</h2><p>Taxable value and tax collected at each HSN-driven rate. Matches GSTR-1 rate-wise reporting.</p></div>${exportBtn('gst-by-slab')}</div>
       <div class="scroll" style="margin-top:12px"><table class="t"><thead><tr><th><span>Slab</span></th><th class="r"><span>Orders</span></th><th class="r"><span>Taxable value</span></th><th class="r"><span>Tax</span></th></tr></thead><tbody>
       ${Object.keys(bySlab).length
-        ? Object.entries(bySlab).sort((a, b) => Number(a[0]) - Number(b[0])).map(([slab, v]) => `<tr><td><b>${esc(slab)}</b></td><td class="r">${nf.format(v.orders)}</td><td class="r">${inrTax(v.taxable)}</td><td class="r strong">${inrTax(v.tax)}</td></tr>`).join('')
+        ? Object.entries(bySlab).sort((a, b) => Number(a[0]) - Number(b[0])).map(([slab, v]) => `<tr><td><b>${esc(slab)}</b></td><td class="r">${nf.format(v.orders)}</td><td class="r">${inrPrecise(v.taxable)}</td><td class="r strong">${inrPrecise(v.tax)}</td></tr>`).join('')
         : emptyRow(4)}
       </tbody></table></div></section>
     ${(() => {
       const pg = paginate(rows, 'gst');
       return `<section class="panel" style="margin-top:16px"><div class="panel-head"><div><h2 class="h2">GST register, ${esc(periodLabel)}</h2><p>One row per paid order — hand this to your accountant for GSTR-1 filing. Invoice numbers only appear once the admin has generated them.</p></div>${exportBtn('gst')}</div>
-      <div class="scroll" style="margin-top:12px"><table class="t" style="min-width:1100px"><thead><tr><th><span>Date</span></th><th><span>Order</span></th><th><span>Invoice</span></th><th><span>Customer</span></th><th><span>GSTIN</span></th><th><span>Place of supply</span></th><th class="r"><span>Taxable</span></th><th class="r"><span>CGST</span></th><th class="r"><span>SGST</span></th><th class="r"><span>IGST</span></th><th class="r"><span>Total</span></th></tr></thead><tbody>
+      <div class="scroll" style="margin-top:12px"><table class="t" style="min-width:980px"><thead><tr><th><span>Date</span></th><th><span>Order</span></th><th><span>Invoice</span></th><th><span>Customer</span></th><th><span>GSTIN</span></th><th><span>Place of supply</span></th><th class="r"><span>Taxable</span></th><th class="r"><span>GST</span></th><th class="r"><span>Total</span></th></tr></thead><tbody>
       ${pg.pageRows.length
         ? pg.pageRows.map(({ o, g }) => {
           const c = CUST[o.cid] || { name: 'Guest' };
-          const cgst = g.intra ? g.tax / 2 : 0;
-          const sgst = cgst;
-          const igst = g.intra ? 0 : g.tax;
-          return `<tr class="click" data-open="order:${o.id}"><td>${esc(dtF.format(new Date(o.placed)))}</td><td><b>${esc(o.id)}</b></td><td>${esc(o.invoice || '—')}</td><td>${esc(c.name)}${o.billingName ? `<span class="sub">${esc(o.billingName)}</span>` : ''}</td><td><span class="small">${esc(o.billingGstin || '—')}</span></td><td>${esc(g.place || '—')}</td><td class="r">${inrTax(g.taxable)}</td><td class="r">${cgst > 0 ? inrTax(cgst) : '<span class="faint">—</span>'}</td><td class="r">${sgst > 0 ? inrTax(sgst) : '<span class="faint">—</span>'}</td><td class="r">${igst > 0 ? inrTax(igst) : '<span class="faint">—</span>'}</td><td class="r strong">${inr(o.total)}</td></tr>`;
+          return `<tr class="click" data-open="order:${o.id}"><td>${esc(dtF.format(new Date(o.placed)))}</td><td><b>${esc(o.id)}</b></td><td>${esc(o.invoice || '—')}</td><td>${esc(c.name)}${o.billingName ? `<span class="sub">${esc(o.billingName)}</span>` : ''}</td><td><span class="small">${esc(o.billingGstin || '—')}</span></td><td>${esc(g.place || '—')}</td><td class="r">${inrPrecise(g.taxable)}</td><td class="r strong">${g.tax > 0 ? inrPrecise(g.tax) : '<span class="faint">—</span>'}</td><td class="r strong">${inr(o.total)}</td></tr>`;
         }).join('')
-        : emptyRow(11)}
+        : emptyRow(9)}
       </tbody></table></div>${pg.pager}</section>`;
     })()}`;
   };
@@ -1582,16 +1584,36 @@ PAGES.pos = () => {
   const d = getDraftO();
   const hasDraft = d && d.source === 'Walk-in';
   const items = hasDraft ? d.items : [];
-  const sub = items.reduce((a, it) => a + (Number(it.price) || 0) * (Number(it.qty) || 1), 0);
+  // Product prices are tax-inclusive (see Products form → "Price, ₹, incl.
+  // GST"). The till total is just Σ price × qty — no GST added on top.
+  // Embedded GST per line is still recorded on the Order document when
+  // saveManualOrder fires, so GSTR-1 / 3B exports stay accurate; the POS
+  // UI simply doesn't surface the breakdown.
+  let sub = 0;
+  for (const it of items) {
+    sub += (Number(it.price) || 0) * (Number(it.qty) || 1);
+  }
+  const total = sub;
   const row = (it, i) => {
     const p = PROD[it.pid];
     const v = p?.variants?.find((x) => x.id === it.vid);
     const name = p?.name || 'Product removed';
     const colour = v?.colour || '—';
     const sku = v?.sku || '';
-    const lineTotal = (Number(it.price) || 0) * (Number(it.qty) || 1);
+    const qty = Number(it.qty) || 1;
+    const sellUnit = Number(it.price) || 0;
+    const mrpUnit = Number(p?.compareAt) || 0;
+    const lineTotal = sellUnit * qty;
+    // Show MRP (compareAt) when it's a true strike-through — admin sets
+    // compareAt > price on discounted products. Otherwise the MRP cell
+    // just shows the selling price so the column isn't blank.
+    const showStrike = mrpUnit > sellUnit;
+    const mrpCell = showStrike
+      ? `<span class="small faint" style="text-decoration:line-through">${inr(mrpUnit * qty)}</span>`
+      : `<span class="small muted">${inr(sellUnit * qty)}</span>`;
     return `<tr>
       <td><b>${esc(name)}</b><span class="sub">${esc(colour)}${sku ? ` · ${esc(sku)}` : ''}${it.piece ? ` · piece ${esc(it.piece)}` : ''}</span></td>
+      <td class="r">${mrpCell}</td>
       <td class="r strong">${inr(lineTotal)}</td>
       <td class="r" style="padding-right:0"><button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="posRemoveLine" data-i="${i}" aria-label="Remove line ${i + 1}">${icon('x', 14)}</button></td>
     </tr>`;
@@ -1603,8 +1625,8 @@ PAGES.pos = () => {
         <div class="panel-head"><div><h2 class="h2">Till</h2><p>Each scan adds the exact piece to the bill. Put the saree in the carry bag once scanned — the piece is reserved for this sale and will be marked Sold when you save.</p></div></div>
         <div class="panel-body">
           <div class="scan-box"><span class="scan-ico" aria-hidden="true">${icon('barcode', 22)}</span><input class="ctl" id="posScan" data-scan="pos" autocomplete="off" spellcheck="false" placeholder="Scan the saree's barcode" aria-label="POS scan box" autofocus></div>
-          ${items.length ? `<div class="scroll" style="margin-top:14px;border:1px solid var(--line);border-radius:var(--r-md)"><table class="t"><thead><tr><th><span style="padding-left:0">Item</span></th><th class="r"><span>Line total</span></th><th></th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>
-          <dl class="sum" style="margin-top:14px"><dt class="tot">Running total, incl. GST</dt><dd class="tot">${inr(sub)}</dd></dl>
+          ${items.length ? `<div class="scroll" style="margin-top:14px;border:1px solid var(--line);border-radius:var(--r-md)"><table class="t"><thead><tr><th><span style="padding-left:0">Item</span></th><th class="r"><span>MRP</span></th><th class="r"><span>Line total</span></th><th></th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>
+          <dl class="sum" style="margin-top:14px"><dt class="tot">Total <span class="small faint">(incl. GST)</span></dt><dd class="tot">${inrPrecise(total)}</dd></dl>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
             <button type="button" class="btn btn-sec" data-act="posClear">Clear till</button>
             <button type="button" class="btn btn-pri" data-act="posCheckout">${icon('plus')}Finish sale (${nf.format(items.length)})</button>
@@ -1729,7 +1751,7 @@ PAGES.settings = () => {
       ${row('Free shipping above, ₹', '', inp('sh-free', S_.ship.freeAbove, 110, 'Free shipping threshold'))}
       <h3 class="h2" style="margin:18px 0 8px">Check a rate</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><input class="ctl" style="width:140px" id="rate-pin" placeholder="6-digit pincode" inputmode="numeric" aria-label="Pincode"><select class="ctl" id="rate-cat" style="width:220px" aria-label="Category">${categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select><button type="button" class="btn btn-sec" data-act="checkRate">Get rates</button></div><div id="rate-out" style="margin-top:12px"></div>`,
     gst: `<div class="form-grid">${field('gs-gstin', 'GSTIN', S_.gst.gstin)}<div class="field"><label>State</label><input class="ctl" value="${STORE_STATE}" disabled></div>${field('gs-inv', 'Invoice number series', S_.gst.inv)}${field('gs-cn', 'Credit note series', S_.gst.cn)}</div>
-      <p class="note n-info" style="margin:14px 0 0">Each product has an HSN code and GST rate field; enter what your accountant confirms. Orders to ${STORE_STATE} show CGST and SGST; orders to other states show IGST. Every refund gets a credit note.</p>`,
+      <p class="note n-info" style="margin:14px 0 0">Each product has an HSN code and GST rate field; enter what your accountant confirms. Tax is shown as a single GST line on invoices and the Reports register. Every refund gets a credit note.</p>`,
     returns: `${row('Return window, days', 'Days after delivery a customer can request a return from her account.', inp('rp-window', POLICY.window, 90, 'Return window'))}
       ${row('Stitched blouses are not returnable', '', swc('rp-stitch', POLICY.excludeStitched, 'Exclude stitched'))}${row('Falls and pico work is not returnable', '', swc('rp-falls', POLICY.excludeFalls, 'Exclude falls and pico'))}${row('Customised pieces are not returnable', '', swc('rp-custom', POLICY.excludeCustom, 'Exclude customised'))}
       ${row('Reverse shipping paid by', 'If the customer pays, the fee is deducted from her refund.', `<select class="ctl" id="rp-payer" style="width:200px" aria-label="Reverse shipping"><option value="Store"${POLICY.reversePaidBy === 'Store' ? ' selected' : ''}>The store</option><option value="Customer"${POLICY.reversePaidBy === 'Customer' ? ' selected' : ''}>The customer</option></select>`)}

@@ -18,7 +18,7 @@ import { ORDER_TONE, PAY_TONE, RET_TONE, sw, swv, prodCell, variantOf, seg, LV, 
 import {
   closeDrawer, orderDrawer, returnDrawer, productDrawer, categoryDrawer, customerDrawer, articleDrawer, pageDrawer, featuredDrawer,
   getDraftP, readProductForm, insightDrawer, cartDrawer, openEntity,
-  newOrderDrawer, getDraftO, resetDraftO,
+  newOrderDrawer, getDraftO, resetDraftO, resolveDiscount,
   startPosDraft, appendPieceToPosDraft,
 } from './drawers.js';
 import { openDoc, docInvoice, docLabel, labelHTML, docPackSlip } from './docs.js';
@@ -805,17 +805,14 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         }
         const out = [[
           'Date', 'Order', 'Invoice', 'Customer', 'GSTIN', 'Business name',
-          'Place of supply', 'Intra-state', 'Taxable value', 'CGST', 'SGST', 'IGST', 'Total',
+          'Place of supply', 'Taxable value', 'GST', 'Total',
         ]];
         rows.forEach(({ o, g }) => {
           const c = CUST[o.cid] || { name: 'Guest' };
-          const cgst = g.intra ? g.tax / 2 : 0;
-          const sgst = cgst;
-          const igst = g.intra ? 0 : g.tax;
           out.push([
             iso(new Date(o.placed)), o.id, o.invoice || '', c.name, o.billingGstin || '',
-            o.billingName || '', g.place || '', g.intra ? 'Yes' : 'No',
-            g.taxable.toFixed(2), cgst.toFixed(2), sgst.toFixed(2), igst.toFixed(2), (o.total || 0).toFixed(2),
+            o.billingName || '', g.place || '',
+            g.taxable.toFixed(2), g.tax.toFixed(2), (o.total || 0).toFixed(2),
           ]);
         });
         downloadCSV(`gst-register-${stamp}.csv`, out);
@@ -1280,14 +1277,16 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       }
       d.billingGstin = gstin;
 
-      // Per-product GST, same math as the drawer's orderTotals() helper
-      // and the storefront's CheckoutPopup. Each line uses its product's
-      // admin-set gst (percent) or falls back to the 5 % default; coupon
-      // discount is apportioned pro-rata by line value. Paise preserved
-      // to 2dp so a ₹1 × 2 % line stores as ₹1.02, not a rounded ₹1.
+      // Product prices are tax-inclusive (see Products form → "Price, ₹,
+      // incl. GST"). The order total is sub − discount + shipping, no GST
+      // added on top. `tax` is the GST *embedded* in each line, stored on
+      // the Order so GSTR-1/3B exports still know how much tax the shop
+      // collected; the printed invoice no longer surfaces it. Discount is
+      // apportioned pro-rata by line value; products without a stored
+      // rate fall back to the 5 % default.
       const DEFAULT_GST_RATE = 0.05;
       const sub = d.items.reduce((a, it) => a + Number(it.price) * Number(it.qty), 0);
-      const discount = Math.max(0, Number(d.discount) || 0);
+      const discount = resolveDiscount(d, sub);
       const shipping = Math.max(0, Number(d.shipping) || 0);
       const discountRatio = sub > 0 ? discount / sub : 0;
       let itemsTax = 0;
@@ -1296,13 +1295,12 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         const rate = (typeof p?.gst === 'number' && Number.isFinite(p.gst))
           ? p.gst / 100
           : DEFAULT_GST_RATE;
-        const netLineTotal = Number(it.price) * Number(it.qty) * (1 - discountRatio);
-        itemsTax += netLineTotal * rate;
+        const netLineInclusive = Number(it.price) * Number(it.qty) * (1 - discountRatio);
+        itemsTax += netLineInclusive - netLineInclusive / (1 + rate);
       }
-      const shippingTax = shipping * DEFAULT_GST_RATE;
+      const shippingTax = shipping - shipping / (1 + DEFAULT_GST_RATE);
       const tax = Math.round((itemsTax + shippingTax) * 100) / 100;
-      const taxable = Math.max(0, sub - discount + shipping);
-      const total = Math.round((taxable + tax) * 100) / 100;
+      const total = Math.round((Math.max(0, sub - discount + shipping)) * 100) / 100;
 
       const c = CUST[d.cid];
       const pin = d.pin || (c.pinPrefix ? `${c.pinPrefix}00` : '');

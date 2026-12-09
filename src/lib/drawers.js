@@ -12,7 +12,7 @@ import {
   pieces, PIECE, PIECE_TONE, piecesOf, moves, varRef, ensureMovementsLoaded,
 } from './data.js';
 import {
-  ORDER_TONE, PAY_TONE, RET_TONE, sw, swv, thumb, prodCell, variantOf, seg, gstLines,
+  ORDER_TONE, PAY_TONE, RET_TONE, sw, swv, thumb, prodCell, variantOf, seg,
 } from './renderers.js';
 
 /* ---------- Drawer open / close ---------- */
@@ -49,7 +49,25 @@ export function orderDrawer(id) {
   if (!o) return notFoundDrawer('Order', id);
   const c = CUST[o.cid];
   if (!c) return notFoundDrawer('Customer for order ' + id, o.cid);
-  const g = gstLines(o);
+
+  // Payment ladder — MRP (sum of max(product.compareAt, line.price) × qty)
+  // → Selling price (o.sub, what the admin charged per line) → implicit
+  // MRP discount → coupon → shipping → Total. GST is baked into the per-
+  // line prices, so the grand total is simply sub − coupon + shipping and
+  // matches the Orders list + printed invoice totals for the same order.
+  const paySub = Number(o.sub) || 0;
+  const payDisc = Number(o.discount) || 0;
+  const payShip = Number(o.shipping) || 0;
+  const payMrp = (o.items || []).reduce((a, it) => {
+    const p = PROD[it.pid];
+    const compare = Number(p?.compareAt) || 0;
+    const price = Number(it.price) || 0;
+    const unit = compare > price ? compare : price;
+    return a + unit * (Number(it.qty) || 1);
+  }, 0);
+  const payMrpDiscount = Math.max(0, payMrp - paySub);
+  const payTotal = Math.max(0, paySub - payDisc + payShip);
+
   const actions = {
     'Payment pending': [
       ['cancelOrder', 'Cancel order', 'btn-bad'],
@@ -87,21 +105,27 @@ export function orderDrawer(id) {
     <div class="d-body">
       <div class="d-sec"><h3>Items</h3><ul class="list">${o.items.map((it) => {
         const p = PROD[it.pid];
+        // Two-price block: strike-through MRP above the selling price whenever
+        // the product carries a compareAt that beats the charged line price.
+        // Falls back to a single-line selling price when no MRP exists, so
+        // full-price lines render exactly like before.
+        const unitPrice = Number(it.price) || 0;
+        const compareAt = Number(p?.compareAt) || 0;
+        const priceBlock = compareAt > unitPrice
+          ? `<span style="text-align:right;display:inline-block"><span class="faint" style="display:block;text-decoration:line-through;font-weight:400;font-size:12px">${inrPrecise(compareAt)}</span><span class="strong">${inrPrecise(unitPrice)}</span></span>`
+          : `<span class="strong">${inrPrecise(unitPrice)}</span>`;
         // CUS-03: if the product was deleted after the order was placed, render a stub
         // row with the id — never throw.
-        if (!p) return `<li><div class="grow"><b class="muted">Product no longer in catalogue</b><span class="sub">ID ${esc(it.pid)}, SKU ${esc(it.vid)}</span></div><span class="strong">${inr(it.price)}</span></li>`;
+        if (!p) return `<li><div class="grow"><b class="muted">Product no longer in catalogue</b><span class="sub">ID ${esc(it.pid)}, SKU ${esc(it.vid)}</span></div>${priceBlock}</li>`;
         const v = variantOf(it);
-        return `<li>${swv(v, p, '')}<div class="grow"><b>${esc(p.name)}</b><span class="sub">${esc(v?.colour || 'variant removed')}${v?.size ? `, size ${v.size}` : ''}, SKU ${esc(v?.sku || it.vid)}, HSN ${esc(p.hsn)}</span></div><span class="strong">${inr(it.price)}</span></li>`;
+        return `<li>${swv(v, p, '')}<div class="grow"><b>${esc(p.name)}</b><span class="sub">${esc(v?.colour || 'variant removed')}${v?.size ? `, size ${v.size}` : ''}, SKU ${esc(v?.sku || it.vid)}, HSN ${esc(p.hsn)}</span></div>${priceBlock}</li>`;
       }).join('')}</ul></div>
       <div class="grid g2">
-        <div class="d-sec"><h3>Payment</h3><dl class="sum"><dt>Subtotal</dt><dd>${inr(o.sub)}</dd>${o.discount ? `<dt>Coupon ${esc(o.coupon)}</dt><dd>− ${inr(o.discount)}</dd>` : ''}<dt>Shipping</dt><dd>${o.shipping ? inr(o.shipping) : 'Free'}</dd><dt class="tot">Total, incl. GST</dt><dd class="tot">${inr(o.total)}</dd></dl>
-          <p class="sub" style="margin-top:8px">${esc(o.payment.method)}${o.payment.rzp ? `, Razorpay ${esc(o.payment.rzp)}` : ''}. Status ${esc(o.payment.status.toLowerCase())}${o.payment.rzpOrderId || o.payment.rzp ? ', as reported by Razorpay' : ''}.</p></div>
+        <div class="d-sec"><h3>Payment</h3><dl class="sum">${payMrp > paySub ? `<dt>MRP</dt><dd>${inrPrecise(payMrp)}</dd>` : ''}<dt>Selling price</dt><dd>${inrPrecise(paySub)}</dd>${payMrpDiscount > 0 ? `<dt>Discount</dt><dd>− ${inrPrecise(payMrpDiscount)}</dd>` : ''}${payDisc ? `<dt>Coupon ${esc(o.coupon)}</dt><dd>− ${inrPrecise(payDisc)}</dd>` : ''}<dt>Shipping</dt><dd>${payShip ? inrPrecise(payShip) : 'Free'}</dd><dt class="tot">Total <span class="small faint">(incl. GST)</span></dt><dd class="tot">${inrPrecise(payTotal)}</dd></dl>
+          <p class="sub" style="margin-top:8px">${esc(o.payment.method)}${o.payment.rzp ? `, Razorpay ${esc(o.payment.rzp)}` : ''}. Status ${esc(o.payment.status.toLowerCase())}${o.payment.rzpOrderId || o.payment.rzp ? ', as reported by Razorpay' : ''}.${o.invoice ? ` Tax invoice ${esc(o.invoice)}${o.creditNote ? `; credit note ${esc(o.creditNote)} for the refund` : ''}.` : ''}</p></div>
         <div class="d-sec"><h3>Customer <button type="button" class="link small" data-open="customer:${c.id}">View in CRM</button></h3>${who(c.name, `${c.orderCount} orders, ${inr(c.ltv)} spent`)}
           <dl class="kv" style="margin-top:10px"><dt>Phone</dt><dd>${esc(c.phone)}</dd><dt>Ship to</dt><dd>${esc(c.city)}, ${esc(c.state)} ${esc(o.ship.pin)}</dd><dt>Segment</dt><dd>${seg(c.segment)}</dd></dl></div>
       </div>
-      <div class="d-sec"><h3>GST <span class="small faint">Place of supply ${esc(g.place)}</span></h3>
-        <dl class="sum"><dt>Taxable value</dt><dd>${inr(g.taxable)}</dd>${g.intra ? `<dt>CGST</dt><dd>${inr(g.tax / 2)}</dd><dt>SGST</dt><dd>${inr(g.tax / 2)}</dd>` : `<dt>IGST</dt><dd>${inr(g.tax)}</dd>`}</dl>
-        <p class="sub" style="margin-top:8px">Rates come from each product’s GST field. Tax invoice ${esc(o.invoice || 'issued once payment clears')}${o.creditNote ? `; credit note ${esc(o.creditNote)} for the refund` : ''}.</p></div>
       <div class="d-sec"><h3>Customer GSTIN <span class="small faint">Optional — for B2B invoices</span></h3>
         <p class="sub" style="margin:0 0 10px">${o.billingGstin
           ? 'Business invoice — GSTIN prints under "Billed to" on the tax invoice so the buyer can claim input credit.'
@@ -194,6 +218,11 @@ function blankOrderDraft() {
     items: [],
     coupon: '',
     discount: 0,
+    // `discount` holds the raw number the admin typed; the unit depends on
+    // discountMode. 'amount' → flat rupees (legacy default so existing
+    // flows render unchanged); 'percent' → % of subtotal, derived into
+    // rupees at render + save time.
+    discountMode: 'amount',
     shipping: 0,
     pin: c ? (c.pinPrefix ? `${c.pinPrefix}00` : '') : '',
     source: 'Manual entry',
@@ -279,17 +308,43 @@ export function appendPieceToPosDraft(piece) {
   return { ok: true, p: ref.p, v: ref.v };
 }
 
+// Resolve the admin's raw discount input to a rupee amount. Percent mode
+// clamps 0–100 and multiplies subtotal; amount mode is already in rupees.
+// Cap at subtotal so a typo can't push the net-of-discount negative.
+export function resolveDiscount(d, sub) {
+  const raw = Math.max(0, Number(d.discount) || 0);
+  const rupees = d.discountMode === 'percent'
+    ? sub * Math.min(100, raw) / 100
+    : raw;
+  return Math.min(rupees, sub);
+}
+
 function orderTotals(d) {
   const DEFAULT_GST_RATE = 0.05;
   const sub = d.items.reduce((a, it) => a + (Number(it.price) || 0) * (Number(it.qty) || 1), 0);
-  const discount = Math.max(0, Number(d.discount) || 0);
+  // MRP ladder: sum of each line's compare-at price (the printed MRP) ×
+  // qty. Products without a compareAt — or with compareAt ≤ price — have
+  // no implicit discount; the MRP collapses to the selling price so the
+  // "Discount" row below reads as ₹0 and self-hides. When compareAt is
+  // genuinely higher, mrpDiscount captures the MRP → selling delta
+  // separately from the admin's manually-entered special discount.
+  const mrp = d.items.reduce((a, it) => {
+    const p = PROD[it.pid];
+    const compare = Number(p?.compareAt) || 0;
+    const price = Number(it.price) || 0;
+    const unit = compare > price ? compare : price;
+    return a + unit * (Number(it.qty) || 1);
+  }, 0);
+  const mrpDiscount = Math.max(0, mrp - sub);
+  const discount = resolveDiscount(d, sub);
   const shipping = Math.max(0, Number(d.shipping) || 0);
-  // Per-line GST using each product's admin-set rate. Mirrors the
-  // frontend CheckoutPopup math so the till total and the storefront
-  // total agree down to the paise for the same item. Products without a
-  // GST rate fall back to the 5 % default. Discount is apportioned
-  // pro-rata by line value. Paise are preserved (rounded to 2 dp) so a
-  // ₹1 × 2 % line produces ₹1.02, not a rounded ₹1.
+  // Product prices are tax-inclusive (see Products form → "Price, ₹, incl.
+  // GST"). The order total is simply sub − discount + shipping, no GST
+  // added on top. `tax` is still computed as the GST component *embedded*
+  // in each line so the backend record and GSTR-1/3B exports continue to
+  // know how much tax was collected; the printed invoice no longer shows
+  // it. Discount is apportioned pro-rata by line value. Products without
+  // a stored rate fall back to the 5 % default.
   const discountRatio = sub > 0 ? discount / sub : 0;
   let itemsTax = 0;
   for (const it of d.items) {
@@ -297,14 +352,13 @@ function orderTotals(d) {
     const rate = (typeof p?.gst === 'number' && Number.isFinite(p.gst))
       ? p.gst / 100
       : DEFAULT_GST_RATE;
-    const netLineTotal = (Number(it.price) || 0) * (Number(it.qty) || 1) * (1 - discountRatio);
-    itemsTax += netLineTotal * rate;
+    const netLineInclusive = (Number(it.price) || 0) * (Number(it.qty) || 1) * (1 - discountRatio);
+    itemsTax += netLineInclusive - netLineInclusive / (1 + rate);
   }
-  const shippingTax = shipping * DEFAULT_GST_RATE;
+  const shippingTax = shipping - shipping / (1 + DEFAULT_GST_RATE);
   const tax = Math.round((itemsTax + shippingTax) * 100) / 100;
-  const taxable = Math.max(0, sub - discount + shipping);
-  const total = Math.round((taxable + tax) * 100) / 100;
-  return { sub, discount, shipping, tax, total };
+  const total = Math.round((Math.max(0, sub - discount + shipping)) * 100) / 100;
+  return { sub, mrp, mrpDiscount, discount, shipping, tax, total };
 }
 
 // `inr` rounds to whole rupees — a sub-rupee tax like ₹0.02 would print
@@ -326,12 +380,32 @@ function orderWeight(d) {
 
 function recalcOrderTotals() {
   const d = draftO; if (!d) return;
-  const { sub, discount, tax, total } = orderTotals(d);
+  const { sub, mrp, mrpDiscount, discount, total } = orderTotals(d);
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  set('no-tax', inrPrecise(tax));
+  const showRow = (id, show) => {
+    const dt = document.querySelector(`dt[data-row="${id}"]`);
+    const dd = document.getElementById(id);
+    if (dt) dt.style.display = show ? '' : 'none';
+    if (dd) dd.style.display = show ? '' : 'none';
+  };
+  set('no-mrp', inr(mrp));
   set('no-sub', inr(sub));
+  set('no-mrpdisc', `− ${inr(mrpDiscount)}`);
   set('no-disc', `− ${inr(discount)}`);
   set('no-total', inrPrecise(total));
+  // MRP and its implicit discount collapse when the two prices match —
+  // keeps the ladder tight for products that don't carry a compare-at.
+  showRow('no-mrp', mrp > sub);
+  showRow('no-mrpdisc', mrpDiscount > 0);
+  showRow('no-disc', discount > 0);
+  // Live hint under the Discount input: in percent mode spell out the
+  // derivation ("10% of ₹1,234 = ₹123") so staff spots a mis-typed
+  // percentage before clicking Create order.
+  const raw = Math.max(0, Number(d.discount) || 0);
+  const hint = d.discountMode === 'percent'
+    ? (sub > 0 ? `${raw}% of ${inr(sub)} = − ${inr(discount)}` : 'Enter items first; the percentage applies to the subtotal.')
+    : 'Flat rupee discount on the selling price.';
+  set('no-disc-hint', hint);
 }
 
 export function newOrderDrawer(mode) {
@@ -497,7 +571,16 @@ export function newOrderDrawer(mode) {
         <div class="field span2"><label for="no-rzp">Razorpay payment ID (optional)</label><input class="ctl" id="no-rzp" value="${esc(d.payment.rzp)}" placeholder="pay_XXXXXXXXXXXX"></div>
         <div class="field"><label for="no-status">Order status</label><input class="ctl" id="no-status" value="Delivered" disabled readonly aria-readonly="true" title="Manual / in-store orders are always Delivered — the piece is handed over at the counter."><span class="hint">Locked for manual / in-store orders — the piece is handed over at the counter.</span></div>
         <div class="field"><label for="no-coupon">Coupon code (optional)</label><input class="ctl" id="no-coupon" value="${esc(d.coupon)}"></div>
-        <div class="field span2"><label for="no-discount">Discount, ₹</label><input class="ctl" id="no-discount" type="number" min="0" step="1" value="${esc(d.discount)}"></div>
+        <div class="field span2"><label for="no-discount">Discount</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <select class="ctl" id="no-discountmode" style="width:140px;flex:none" aria-label="Discount unit">
+              <option value="amount"${d.discountMode === 'percent' ? '' : ' selected'}>Flat (₹)</option>
+              <option value="percent"${d.discountMode === 'percent' ? ' selected' : ''}>Percent (%)</option>
+            </select>
+            <input class="ctl" id="no-discount" type="number" min="0" step="1"${d.discountMode === 'percent' ? ' max="100"' : ''} value="${esc(d.discount)}" style="flex:1;min-width:0">
+          </div>
+          <span class="hint" id="no-disc-hint"></span>
+        </div>
       </div></div>
       <div class="d-sec"><h3>Customer GSTIN <span class="small faint">Optional — for B2B invoices</span></h3>
         <p class="small muted" style="margin:0 0 10px">Fill this in if the shopper asked for a business invoice so they can claim input tax credit. Leave blank for a regular B2C invoice.</p>
@@ -508,10 +591,11 @@ export function newOrderDrawer(mode) {
         </div>
       </div>
       <div class="d-sec"><h3>Summary</h3><dl class="sum">
-        <dt>Subtotal</dt><dd id="no-sub">${inr(t.sub)}</dd>
-        <dt>Discount</dt><dd id="no-disc">− ${inr(t.discount)}</dd>
-        <dt>GST</dt><dd id="no-tax">${inrPrecise(t.tax)}</dd>
-        <dt class="tot">Total, incl. GST</dt><dd class="tot" id="no-total">${inrPrecise(t.total)}</dd>
+        <dt data-row="no-mrp"${t.mrp > t.sub ? '' : ' style="display:none"'}>MRP</dt><dd id="no-mrp"${t.mrp > t.sub ? '' : ' style="display:none"'}>${inr(t.mrp)}</dd>
+        <dt>Selling price</dt><dd id="no-sub">${inr(t.sub)}</dd>
+        <dt data-row="no-mrpdisc"${t.mrpDiscount > 0 ? '' : ' style="display:none"'}>Discount</dt><dd id="no-mrpdisc"${t.mrpDiscount > 0 ? '' : ' style="display:none"'}>− ${inr(t.mrpDiscount)}</dd>
+        <dt data-row="no-disc"${t.discount > 0 ? '' : ' style="display:none"'}>Special discount</dt><dd id="no-disc"${t.discount > 0 ? '' : ' style="display:none"'}>− ${inr(t.discount)}</dd>
+        <dt class="tot">Total <span class="small faint">(incl. GST)</span></dt><dd class="tot" id="no-total">${inrPrecise(t.total)}</dd>
         <dt>Estimated packed weight</dt><dd>${nf.format(weight)} g</dd>
       </dl></div>
       <p class="note n-bad" id="no-error" role="alert" hidden></p>
@@ -635,6 +719,20 @@ export function newOrderDrawer(mode) {
   // blankOrderDraft() regardless of what the browser forwards.
   bindText('no-coupon', 'coupon');
   bindText('no-discount', 'discount');
+  // Discount-mode toggle. Switching modes keeps the typed value as-is (so
+  // a quick accidental flip doesn't erase what the admin just entered),
+  // but updates the input's max attribute + recalculates the summary so
+  // "₹100" vs "100%" is reflected immediately.
+  const modeEl = document.getElementById('no-discountmode');
+  if (modeEl) modeEl.onchange = () => {
+    d.discountMode = modeEl.value === 'percent' ? 'percent' : 'amount';
+    const discEl = document.getElementById('no-discount');
+    if (discEl) {
+      if (d.discountMode === 'percent') discEl.setAttribute('max', '100');
+      else discEl.removeAttribute('max');
+    }
+    recalcOrderTotals();
+  };
   bindText('no-method', 'payment.method');
   bindText('no-rzp', 'payment.rzp');
   bindText('no-bgstin', 'billingGstin');
@@ -701,6 +799,11 @@ export function newOrderDrawer(mode) {
   root.querySelectorAll('[data-no-price]').forEach((el) => {
     el.oninput = () => { d.items[Number(el.dataset.i)].price = Math.max(0, Number(el.value) || 0); recalcOrderTotals(); };
   });
+  // Populate the Discount hint on first paint — recalcOrderTotals also
+  // writes to #no-disc-hint, so calling it here is the cheapest way to
+  // show "Flat rupee discount applied before GST." (or the percent-mode
+  // derivation) without duplicating that string in the HTML template.
+  recalcOrderTotals();
 }
 newOrderDrawer.recalc = recalcOrderTotals;
 
@@ -1261,7 +1364,13 @@ export function pieceDrawer(code) {
     ['Occasion', p?.occasion],
     ['SKU', v?.sku],
     ['HSN', p?.hsn],
-    ['MRP', p?.price != null ? inr(p.price) : null],
+    // MRP = the admin's Compare-at price (the printed maximum retail price,
+    // what the law requires on the label). `price` is the actual selling
+    // price we charge at the till. When there's no compareAt the product
+    // has no discount — show the selling price as the MRP so the row isn't
+    // blank. Same rule as the thermal piece-label.
+    ['MRP', (p?.compareAt && Number(p.compareAt) > Number(p.price || 0)) ? inr(p.compareAt) : (p?.price != null ? inr(p.price) : null)],
+    ['Selling price', (p?.compareAt && Number(p.compareAt) > Number(p.price || 0) && p.price != null) ? inr(p.price) : null],
     ['Received', fmtD(u.received)],
   ].filter(([, x]) => x && x !== '—');
 

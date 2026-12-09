@@ -96,76 +96,89 @@ export function docInvoice(o, credit = false) {
   // the invoice action, having no try/catch, failed silently — which is
   // what made the Tax invoice button look dead.
   const c = CUST[o.cid] || { name: 'Guest', state: '', city: '', phone: '', email: '' };
-  // In-store sales (Manual entry, Phone, WhatsApp, Walk-in, Instagram) are
-  // transacted at our counter in STORE_STATE, so they are always
-  // intra-state regardless of where the customer later travels to.
-  const inStore = String(o.source || '') !== 'Storefront';
-  const intra = inStore || c.state === STORE_STATE;
-  const placeOfSupply = inStore ? STORE_STATE : (c.state || STORE_STATE);
-  const scale = o.sub ? o.total / o.sub : 1;
   const no = credit ? o.creditNote : o.invoice;
   const title = credit ? 'Credit note' : 'Tax invoice';
   const issuedOn = credit ? iso(TODAY) : o.placed;
   const paid = o.payment && o.payment.status === 'Paid';
   const S = SETTINGS;
 
+  // Product prices are tax-inclusive. The printed invoice mirrors the
+  // Order drawer: Items subtotal · − Coupon · + Shipping · = Total. No
+  // per-line scaling so the price × qty columns add up cleanly to the
+  // subtotal. GST is still extracted per line (embedded component) for
+  // the backend tax record, but no longer rendered in the invoice body.
   const items = (o.items || []).map((it) => {
     const p = PROD[it.pid] || { name: 'Product removed', hsn: '', gst: 0, weave: '' };
     const v = variantOf(it) || { colour: 'variant removed', sku: it.vid || '', size: null };
-    const gross = it.price * it.qty * scale;
-    // TAX-02: compute rate from HSN + per-unit price. Fall back to the product's
-    // stored gst when HSN isn't recognised; the admin product form warns if the
-    // stored override disagrees with the computed value.
-    const computed = computeGstRate(p.hsn, it.price * scale);
+    const unit = Number(it.price) || 0;
+    const qty = Number(it.qty) || 1;
+    const gross = unit * qty;
+    const computed = computeGstRate(p.hsn, unit);
     const rate = computed != null ? computed : (p.gst || 0);
     const taxable = gross / (1 + rate / 100);
     const tax = gross - taxable;
-    return { p, v, qty: it.qty, unit: it.price * scale, taxable, tax, rate, gross };
+    return { p, v, qty, unit, taxable, tax, rate, gross };
   });
 
-  const totTaxable = items.reduce((a, x) => a + x.taxable, 0);
-  const totTax = items.reduce((a, x) => a + x.tax, 0);
-  const shippingAmt = o.shipping || 0;
-  // Keep paise precision on the roundOff detector. The previous version
-  // rounded each component to whole rupees before subtracting, which
-  // destroyed sub-rupee GST (₹1 × 2 % = ₹0.02) and made the three
-  // tax/taxable/shipping lines look like they didn't add up to the grand
-  // total even though they did. Round-off row only appears when the
-  // remainder exceeds half a paisa, i.e. an actual inconsistency.
-  const roundOff = Math.round((o.total - totTaxable - totTax - shippingAmt) * 100) / 100;
-  const showRoundOff = Math.abs(roundOff) >= 0.01;
+  const itemsSub = items.reduce((a, x) => a + x.gross, 0);
+  // MRP ladder for the totals strip: sum of max(compareAt, price) × qty
+  // across lines so a product with a strike-through MRP carries through
+  // to the invoice. The implicit MRP → Selling discount collapses when
+  // no line has a compareAt that beats the charged price, so full-price
+  // orders still render the old three-row Items subtotal / Shipping /
+  // Total ladder unchanged.
+  const invMrp = items.reduce((a, x) => {
+    const compareAt = Number(x.p?.compareAt) || 0;
+    const unit = compareAt > x.unit ? compareAt : x.unit;
+    return a + unit * x.qty;
+  }, 0);
+  const invMrpDiscount = Math.max(0, invMrp - itemsSub);
+  const discountAmt = Number(o.discount) || 0;
+  const shippingAmt = Number(o.shipping) || 0;
+  const grandTotal = Math.max(0, itemsSub - discountAmt + shippingAmt);
 
+  // Customer-facing invoice: GST is already baked into each product's
+  // price (see Products form → "Price, ₹, incl. GST"). The per-item
+  // tax/taxable split is still computed above because the order record
+  // needs it for GSTR-1/3B returns, but the printed sheet shows only
+  // what the customer actually paid — rate, qty, line total. HSN stays
+  // for backend reference but is visually muted.
   const headerCells = [
     '<th scope="col">#</th>',
     '<th scope="col" class="l">Item</th>',
     '<th scope="col">HSN</th>',
     '<th scope="col">Qty</th>',
-    '<th scope="col">Unit price<span class="inv-sub">incl. GST</span></th>',
-    '<th scope="col">Taxable value</th>',
-    intra
-      ? '<th scope="col">CGST + SGST</th>'
-      : '<th scope="col">IGST</th>',
+    '<th scope="col">MRP</th>',
+    '<th scope="col">Price <span class="inv-sub" style="display:inline">(incl. GST)</span></th>',
     '<th scope="col">Amount</th>',
   ].join('');
 
-  const rows = items.map((x, i) => `
+  const rows = items.map((x, i) => {
+    // Separate MRP and Selling columns: MRP shows the compareAt (or a dash
+    // when the product has no compareAt / compareAt ≤ price), Price shows
+    // the charged unit price, Amount shows the line total at the selling
+    // price. Keeps every number on its own line so the sheet reads cleanly
+    // without stacked / struck-through numerals.
+    const compareAt = Number(x.p?.compareAt) || 0;
+    const mrpCell = compareAt > x.unit ? inrInv(compareAt) : '—';
+    return `
     <tr>
       <td>${i + 1}</td>
       <td class="l">
         <div class="inv-item-name">${esc(x.p.name)}</div>
         <div class="inv-item-sub">
-          <span class="inv-chip">${esc(x.v.colour)}</span>
+          ${x.v.colour ? `<span class="inv-chip">${esc(x.v.colour)}</span>` : ''}
           ${x.v.size ? `<span class="inv-chip">${esc(x.v.size)}</span>` : ''}
-          <span class="inv-chip">${esc(x.p.weave)}</span>
+          ${x.p.weave ? `<span class="inv-chip">${esc(x.p.weave)}</span>` : ''}
         </div>
       </td>
       <td>${esc(x.p.hsn || '—')}</td>
       <td>${x.qty}</td>
+      <td>${mrpCell}</td>
       <td>${inrInv(x.unit)}</td>
-      <td>${inrInv(x.taxable)}</td>
-      <td>${inrInv(x.tax)}<span class="inv-sub">${x.rate}%</span></td>
       <td class="inv-amt">${inrInv(x.gross)}</td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 
   const careForWeave = items[0] && /silk|patola|kanjivaram|chanderi|paithani/i.test(items[0].p.weave)
     ? 'Dry clean only. Store folded in a muslin cloth, away from direct sunlight.'
@@ -194,18 +207,17 @@ export function docInvoice(o, credit = false) {
         <div class="inv-copy">${credit ? `Against invoice ${esc(o.invoice || '')}` : 'Original for recipient'}</div>
         ${paid && !credit ? '<span class="inv-pill">Paid</span>' : ''}
         ${credit ? '<span class="inv-pill inv-pill-note">Refunded</span>' : ''}
+        <dl class="inv-doc-meta" style="margin-top:10px;display:grid;grid-template-columns:auto auto;gap:3px 12px;font-size:11px;line-height:1.3;text-align:right">
+          <dt style="opacity:.6">${credit ? 'Credit note date' : 'Invoice date'}</dt><dd style="font-weight:600;margin:0">${esc(fmtD(issuedOn))}</dd>
+          <dt style="opacity:.6">Order number</dt><dd style="font-weight:600;margin:0">${esc(o.id)}</dd>
+          <dt style="opacity:.6">Order date</dt><dd style="font-weight:600;margin:0">${esc(fmtD(o.placed))}</dd>
+        </dl>
       </div>
     </header>
 
     <div class="inv-zari" aria-hidden="true"></div>
 
     <div class="inv-body">
-      <section class="inv-meta">
-        <div><span class="inv-label">${credit ? 'Credit note date' : 'Invoice date'}</span><strong>${esc(fmtD(issuedOn))}</strong></div>
-        <div><span class="inv-label">Order number</span><strong>${esc(o.id)}</strong></div>
-        <div><span class="inv-label">Order date</span><strong>${esc(fmtD(o.placed))}</strong></div>
-        <div><span class="inv-label">Place of supply</span><strong>${esc(placeOfSupply)}</strong></div>
-      </section>
 
       ${(() => {
         // GST-06: compose the shipping address from the richest source
@@ -226,42 +238,30 @@ export function docInvoice(o, credit = false) {
           country: o.ship?.country || addrFromBook?.country || 'India',
           pin:     o.ship?.pin     || addrFromBook?.pin     || '',
         };
-        // Render the address block as the lines the customer actually
-        // typed, blank lines dropped so a missing line2 doesn't leave a
-        // gap. Final line is "City, State PIN" with each segment only
-        // joined when non-empty so partial data doesn't render as ", ,".
+        // Single-line Billed-to block: comma-join every non-empty address
+        // segment, then bullet-separate name · address · phone on one row.
+        // For B2B orders with a free-form billingAddress, collapse newlines
+        // the admin typed into commas too. Address falls back to a muted
+        // "Address on file is empty" hint when nothing is on file.
         const cityStatePin = [[src.city, src.state].filter(Boolean).join(', '), src.pin].filter(Boolean).join(' ');
-        const addrLines = [src.line1, src.line2, cityStatePin].filter((l) => String(l || '').trim());
-        const addrHtml = addrLines.length
-          ? addrLines.map((l) => `<p>${esc(l)}</p>`).join('')
-          : '<p class="faint">Address on file is empty — update the customer record.</p>';
+        const addrText = o.billingAddress
+          ? String(o.billingAddress).trim().replace(/\s*\n\s*/g, ', ')
+          : [src.line1, src.line2, cityStatePin].filter((l) => String(l || '').trim()).join(', ');
+        const parts = [
+          `<span class="inv-name">${esc(o.billingName || src.name || c.name)}</span>`,
+          addrText ? esc(addrText) : '',
+          src.phone ? esc(src.phone) : '',
+        ].filter(Boolean);
         return `<section class="inv-parties">
         <div class="inv-card">
           <h3>Billed to</h3>
-          <p class="inv-name">${esc(o.billingName || src.name || c.name)}</p>
-          ${o.billingAddress
-            ? `<p>${esc(o.billingAddress).replace(/\n/g, '<br>')}</p>`
-            : addrHtml}
-          ${src.phone ? `<p>${esc(src.phone)}</p>` : ''}
+          <p>${parts.join(' · ')}</p>
           ${o.billingGstin
             ? `<p style="margin-top:6px"><span class="inv-label">GSTIN</span> <strong>${esc(o.billingGstin)}</strong></p>`
             : ''}
         </div>
-        <div class="inv-card">
-          <h3>${inStore ? 'Collected at' : 'Shipped to'}</h3>
-          ${inStore
-            ? `<p class="inv-name">${esc(S.store.name)}</p><p>${esc(S.store.address || `Bengaluru, ${STORE_STATE}`).replace(/\n/g, '<br>')}</p>`
-            : `<p class="inv-name">${esc(src.name || c.name)}</p>${addrHtml}${src.phone ? `<p>${esc(src.phone)}</p>` : ''}`}
-        </div>`;
+        `;
       })()}
-        <div class="inv-card inv-supply">
-          <h3>Supply details</h3>
-          <dl>
-            <dt>Supply type</dt><dd>${intra ? 'Intra-state (CGST + SGST)' : 'Inter-state (IGST)'}</dd>
-            <dt>Reverse charge</dt><dd>No</dd>
-            <dt>Customer type</dt><dd>${o.billingGstin ? 'Registered (B2B)' : (inStore ? 'Walk-in (B2C)' : 'Unregistered')}</dd>
-          </dl>
-        </div>
       </section>
 
       <div class="inv-table-wrap">
@@ -275,7 +275,7 @@ export function docInvoice(o, credit = false) {
         <div>
           <div class="inv-words">
             <span class="inv-label">Amount in words</span>
-            <p>${esc(amountInWords(o.total))}</p>
+            <p>${esc(amountInWords(grandTotal))}</p>
           </div>
           <dl class="inv-pay">
             <dt>Payment mode</dt><dd>${esc(o.payment?.method || '—')}</dd>
@@ -284,14 +284,14 @@ export function docInvoice(o, credit = false) {
           </dl>
         </div>
         <div class="inv-totals">
-          <div class="inv-row"><span>Taxable value</span><span>${inrInv(totTaxable)}</span></div>
-          <div class="inv-row"><span>${intra ? 'CGST + SGST' : 'IGST'}</span><span>${inrInv(totTax)}</span></div>
-          <div class="inv-row"><span>Shipping</span><span>${inrInv(shippingAmt)}</span></div>
-          ${o.discount ? `<div class="inv-row"><span>Discount${o.coupon ? ` · ${esc(o.coupon)}` : ''}</span><span>− ${inrInv(o.discount)}</span></div>` : ''}
-          ${showRoundOff ? `<div class="inv-row"><span>Round off</span><span>${roundOff > 0 ? '+' : '−'} ${inrInv(Math.abs(roundOff))}</span></div>` : ''}
+          ${invMrp > itemsSub ? `<div class="inv-row"><span>MRP</span><span>${inrInv(invMrp)}</span></div>` : ''}
+          <div class="inv-row"><span>Selling price</span><span>${inrInv(itemsSub)}</span></div>
+          ${invMrpDiscount > 0 ? `<div class="inv-row"><span>Discount</span><span>− ${inrInv(invMrpDiscount)}</span></div>` : ''}
+          ${discountAmt ? `<div class="inv-row"><span>Special discount${o.coupon ? ` · ${esc(o.coupon)}` : ''}</span><span>− ${inrInv(discountAmt)}</span></div>` : ''}
+          <div class="inv-row"><span>Shipping</span><span>${shippingAmt ? inrInv(shippingAmt) : 'Free'}</span></div>
           <div class="inv-grand">
-            <span class="inv-t-label">${credit ? 'Credit total' : 'Total amount'}<small>Inclusive of all taxes</small></span>
-            <strong>${inrInv(o.total)}</strong>
+            <span class="inv-t-label">${credit ? 'Credit total' : 'Total amount'}<small>All taxes included in item prices</small></span>
+            <strong>${inrInv(grandTotal)}</strong>
           </div>
         </div>
       </section>
@@ -370,3 +370,4 @@ export function openDoc(title, html) {
   document.getElementById('docBody').innerHTML = html;
   document.getElementById('docDlg').showModal();
 }
+
