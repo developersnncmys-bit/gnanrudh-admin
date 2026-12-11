@@ -80,12 +80,20 @@ const stateCode = (gstin) => (gstin && gstin.length >= 2 ? gstin.slice(0, 2) : '
 // Sub-rupee-precise money formatter for the invoice. `inr` from utils
 // rounds via Math.round, so a ₹1 × 2 % line with ₹0.02 tax prints as
 // "₹0" on every tax/taxable/total cell and the invoice looks like GST
-// wasn't applied at all. When the amount carries paise we render it
-// with 2 dp; whole-rupee amounts keep the clean INR comma formatting.
+// wasn't applied at all. Always renders 2 decimals ("₹2,300.00" not
+// "₹2,300") so money cells line up and whole-rupee totals read as
+// exact amounts instead of silently rounded ones. Mirrors inrPrecise
+// in drawers.js / pages.js so the order drawer, Reports tables and
+// the printed invoice all format identically. Indian locale grouping
+// (₹2,685.77) is preserved via Intl.NumberFormat.
+const inrInvF = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 function inrInv(v) {
-  const n = Number(v) || 0;
-  const hasPaise = Math.abs(n - Math.round(n)) > 0.005;
-  return hasPaise ? `₹${n.toFixed(2)}` : inr(Math.round(n));
+  return inrInvF.format(Number(v) || 0);
 }
 
 export function docInvoice(o, credit = false) {
@@ -299,7 +307,7 @@ export function docInvoice(o, credit = false) {
 
     <section class="inv-thanks">
       <div class="inv-orn" aria-hidden="true">◆ ◆ ◆</div>
-      <h3>Thank you, ${esc(c.name.split(' ')[0])}</h3>
+      <h3>Thank you, ${esc(c.name)}</h3>
       <p>Thank you for choosing ${esc(S.store.name)}. Each piece was checked by hand before it left us, and we hope it becomes part of many celebrations to come.</p>
       <p class="inv-sign">With warmth, ${esc(S.store.name)}</p>
     </section>

@@ -29,11 +29,16 @@ export const setDashRange = (v) => { dashRange = v; };
 // was showing. When the value carries paise we render 2 dp; whole-rupee
 // amounts keep the clean INR comma formatting. Matches the inrInv helper
 // used by the tax invoice template.
-const inrPrecise = (v) => {
-  const n = Number(v) || 0;
-  const hasPaise = Math.abs(n - Math.round(n)) > 0.005;
-  return hasPaise ? `₹${n.toFixed(2)}` : inr(Math.round(n));
-};
+// Mirrors drawers.js inrPrecise — always 2 decimals so Reports money
+// cells (₹2,300.00) line up with the order drawer and tax-invoice
+// totals. Indian grouping preserved via Intl.NumberFormat.
+const inrPreciseF = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const inrPrecise = (v) => inrPreciseF.format(Number(v) || 0);
 
 // Product prices are tax-inclusive, so the displayable order total is
 // sub − discount + shipping (no GST added on top). For orders created
@@ -149,8 +154,29 @@ PAGES.orders = () => `<div class="page-head"><div><h1 class="h1">Orders</h1><p c
     const cust = (cid) => CUST[cid] || { name: 'Guest', city: '—' };
     const prod = (pid) => PROD[pid] || null;
     return listView('orders', {
-    rows: orders, noun: 'order', placeholder: 'Order number, customer, city, AWB or payment ID', minWidth: 1180, open: 'order',
-    text: (o) => `${o.id} ${cust(o.cid).name} ${cust(o.cid).city} ${o.ship?.awb || ''} ${o.payment?.rzp || ''}`,
+    rows: orders, noun: 'order', placeholder: 'Order number, customer, city, product, SKU, AWB or payment ID', minWidth: 1180, open: 'order',
+    // Search haystack: order id + customer + shipping / payment refs +
+    // every line's product name / weave / SKU so typing the saree name
+    // ("Handloom Banaras Kora") or SKU in the search box also finds
+    // orders containing that product. Previously only order id and
+    // customer were indexed, so a product search returned "Nothing
+    // here" even when the order was visible one row below the search
+    // box with that exact name.
+    text: (o) => {
+      const parts = [
+        o.id, cust(o.cid).name, cust(o.cid).city,
+        o.ship?.awb || '', o.payment?.rzp || '',
+      ];
+      for (const it of (o.items || [])) {
+        const p = prod(it.pid);
+        if (!p) continue;
+        parts.push(p.name || '', p.weave || '');
+        const v = (p.variants || []).find((x) => x.id === it.vid);
+        if (v?.sku) parts.push(v.sku);
+        if (v?.colour) parts.push(v.colour);
+      }
+      return parts.join(' ');
+    },
     tabs: [
       { id: 'open', label: 'Open', filter: (o) => !['Delivered', 'Returned to origin', 'Cancelled'].includes(o.status) },
       { id: 'pending', label: 'Payment pending', filter: (o) => o.status === 'Payment pending', hot: true, note: 'Razorpay has not confirmed these payments yet. They update automatically when the webhook arrives, or you can cancel them.' },
@@ -593,19 +619,90 @@ PAGES.occasions = () => {
 };
 
 /* =============== CUSTOMERS =============== */
+// Collapse duplicate customer records that share a phone number down to
+// one visible row. The POS flow has historically created a fresh
+// customer record whenever staff typed a "new customer" at the till —
+// so one shopper (e.g. Supraja · 9490083887) ended up as two rows: one
+// with the order history, one empty. computeCRM already pools orders
+// across siblings so the counts match, but visually the admin still
+// saw both rows. Pick the canonical record by: (1) the one that owns
+// most of the pooled order activity — the record whose own cid appears
+// on the most paid orders, then (2) richer contact data (city filled
+// in), then (3) earliest `since` so the long-standing record wins over
+// the latest accidental duplicate. Records without a phone pass
+// through untouched — anonymous walk-ins shouldn't merge.
+const dedupeCustomersByPhone = () => {
+  const digitsOnly = (s) => String(s || '').replace(/\D/g, '');
+  // Count how many paid orders each cid directly owns (NOT the pooled
+  // total), so the dedupe picks the record with the real order history.
+  const ownOrders = new Map();
+  for (const o of orders) {
+    if (!o || !o.cid) continue;
+    if (!paid(o)) continue;
+    ownOrders.set(o.cid, (ownOrders.get(o.cid) || 0) + 1);
+  }
+  const byPhone = new Map();
+  const noPhone = [];
+  for (const c of customers) {
+    const d = digitsOnly(c.phone);
+    if (!d) { noPhone.push(c); continue; }
+    if (!byPhone.has(d)) byPhone.set(d, []);
+    byPhone.get(d).push(c);
+  }
+  const canonical = [];
+  for (const group of byPhone.values()) {
+    if (group.length === 1) { canonical.push(group[0]); continue; }
+    group.sort((a, b) => {
+      const ao = ownOrders.get(a.id) || 0;
+      const bo = ownOrders.get(b.id) || 0;
+      if (ao !== bo) return bo - ao;
+      const ac = (a.city || '').trim().length > 0 ? 1 : 0;
+      const bc = (b.city || '').trim().length > 0 ? 1 : 0;
+      if (ac !== bc) return bc - ac;
+      return String(a.since || '').localeCompare(String(b.since || ''));
+    });
+    canonical.push(group[0]);
+  }
+  // Latest customers first — sort by `since` (date the customer joined,
+  // same value the drawer header shows under "Customer since …"). The
+  // listView table still honours clicks on any sortable column header
+  // (Orders / Lifetime value / Last purchase), this just sets the
+  // default landing order so a brand-new POS walk-in surfaces at the
+  // top instead of being buried behind long-standing records.
+  const rows = [...canonical, ...noPhone];
+  rows.sort((a, b) => String(b.since || '').localeCompare(String(a.since || '')));
+  return rows;
+};
 PAGES.customers = () => `<div class="page-head"><div><h1 class="h1">Customers</h1><p class="lede">Every customer, the weaves she has bought, the occasions she buys for and her saved blouse measurements. Segments update automatically from spend and recency.</p></div>
     <button type="button" class="btn btn-sec" data-act="exportExcel" data-what="segment">${icon('dl')}Export this segment to Excel</button></div>
   ${listView('customers', {
-    rows: customers, noun: 'customer', placeholder: 'Name, phone, email or city', minWidth: 1120, open: 'customer',
+    rows: dedupeCustomersByPhone(), noun: 'customer', placeholder: 'Name, phone, email or city', minWidth: 1120, open: 'customer',
     text: (c) => `${c.name} ${c.phone} ${c.email} ${c.city} ${(c.weaves || []).join(' ')}`,
-    tabs: [{ id: 'all', label: 'All', filter: null }, { id: 'repeat', label: 'Repeat', filter: (c) => c.segment === 'Repeat' }, { id: 'new', label: 'New', filter: (c) => c.segment === 'New' }, { id: 'dormant', label: 'Dormant', filter: (c) => c.segment === 'Dormant', note: `No order in ${CRM.dormantDays} days. Export this segment for your own outreach before the season turns.` }],
+    tabs: [
+      { id: 'all', label: 'All', filter: null },
+      // Channel tabs split the roster by where the shopper transacts.
+      // `hasWebsiteOrder` / `hasStoreOrder` are set by computeCRM from the
+      // live orders collection, so in-store POS sales count here (not
+      // only the server-side `c.orders` array). "No orders" customers
+      // land under In-store because that record is almost always a
+      // staff-created walk-in entry from the POS drawer.
+      { id: 'instore', label: 'In-store', filter: (c) => c.hasStoreOrder || !c.orderCount, note: 'Walk-in, Phone, WhatsApp, Instagram and Manual-entry customers. Customers who have never placed an order (usually added at the till) also appear here.' },
+      { id: 'website', label: 'Website', filter: (c) => c.hasWebsiteOrder, note: 'Customers who have placed at least one paid order on houseofgnanrudh.com.' },
+      { id: 'repeat', label: 'Repeat', filter: (c) => c.segment === 'Repeat' },
+      { id: 'new', label: 'New', filter: (c) => c.segment === 'New' },
+      { id: 'dormant', label: 'Dormant', filter: (c) => c.segment === 'Dormant', note: `No order in ${CRM.dormantDays} days. Export this segment for your own outreach before the season turns.` },
+    ],
     filters: [
       { id: 'weave', label: 'Bought any weave', options: [...new Set(products.map((p) => p.weave))].sort(), test: (c, v) => c.weaves.includes(v) },
       { id: 'occ', label: 'Any occasion', options: OCCASIONS, test: (c, v) => c.occasions.includes(v) },
       { id: 'city', label: 'All cities', options: [...new Set(customers.map((c) => c.city))].sort(), test: (c, v) => c.city === v },
     ],
     bulk: [['exportSelected', 'Export CSV'], ['bulkNote', 'Add note']],
-    sort: { key: 'ltv', dir: 'desc' },
+    // Default sort = null so the table honours the row order the page
+    // handed in (dedupeCustomersByPhone sorts by `since` desc — newest
+    // walk-in or sign-up at the top). Clicking any sortable column
+    // header still re-sorts as usual.
+    sort: null,
     columns: [
       { key: 'name', label: 'Customer', sort: true, render: (c) => who(c.name, `${c.city}, ${c.phone}`) },
       { key: 'segment', label: 'Segment', sort: true, render: (c) => seg(c.segment) },

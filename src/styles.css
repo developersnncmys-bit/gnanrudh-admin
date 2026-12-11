@@ -559,10 +559,24 @@ dialog::backdrop { background: rgba(28, 26, 32, .42); }
   .doc + .doc { margin-top: 0; }
   .doc:last-child { break-after: auto; }
 
-  .inv-sheet { box-shadow: none; border-radius: 0; max-width: none; width: 210mm; min-height: 297mm; display: flex; flex-direction: column; break-after: page; }
+  /* PRINT-03: full-A4 sheet with extra vertical space distributed
+     evenly across every section boundary (space-evenly) instead of
+     dumped into a single gap above the Thank-you card (the problem
+     the earlier `.inv-body { flex: 1 }` rule caused — see the printed
+     invoice the admin flagged). Each section stays break-inside-avoid
+     so a longer invoice still rolls onto the next page cleanly; on a
+     short 1-item invoice the extra headroom becomes a uniform margin
+     between letterhead / items / totals / thank-you / footer rather
+     than a half-page void above the Thank-you card. */
+  .inv-sheet {
+    box-shadow: none; border-radius: 0; max-width: none;
+    width: 210mm; min-height: 297mm;
+    display: flex; flex-direction: column;
+    justify-content: space-evenly;
+    break-after: page;
+  }
   .inv-sheet:last-child { break-after: auto; }
   .inv-sheet + .inv-sheet { margin-top: 0; }
-  .inv-body { flex: 1; }
   .inv-table-wrap { overflow: visible; }
   .inv-t { min-width: 0; }
   .inv-summary, .inv-thanks, .inv-foot { break-inside: avoid; }

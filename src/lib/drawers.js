@@ -364,10 +364,19 @@ function orderTotals(d) {
 // `inr` rounds to whole rupees — a sub-rupee tax like ₹0.02 would print
 // as ₹0 and look like a bug. Fall back to a 2-decimal rendering when the
 // value has non-zero paise, same convention as the storefront.
+// Always renders 2 decimals ("₹2,300.00" not "₹2,300") so money rows in
+// the order drawer align vertically and whole-rupee totals read as
+// exact amounts instead of silently rounded ones. Indian locale
+// grouping (lakh / crore) is preserved via Intl.NumberFormat.
+const inrPreciseF = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 function inrPrecise(v) {
   const n = Number(v) || 0;
-  const hasPaise = Math.abs(n - Math.round(n)) > 0.005;
-  return hasPaise ? `₹${n.toFixed(2)}` : inr(n);
+  return inrPreciseF.format(n);
 }
 
 function orderWeight(d) {
@@ -1209,8 +1218,22 @@ export function customerDrawer(id) {
   if (!c) return notFoundDrawer('Customer', id);
   // CUS-03: filter out orders that were purged. Keeps the drawer from crashing
   // on any downstream access like ORD[x].items or .placed.
-  const os = (c.orders || []).map((x) => ORD[x]).filter(Boolean);
-  const cr = returns.filter((r) => r.cid === id);
+  // Derive from the live `orders` collection by cid (same source of
+  // truth computeCRM uses), then pool any sibling records that share
+  // this customer's phone — POS flow can create duplicate customer
+  // rows on the same phone, and the drawer used to read the legacy
+  // `c.orders` array which the backend never populates for in-store
+  // sales, so every POS buyer saw "No orders yet" in the History
+  // section even though the top-of-drawer KPIs showed the right spend.
+  const digitsOnly = (s) => String(s || '').replace(/\D/g, '');
+  const myPhone = digitsOnly(c.phone);
+  const siblingIds = myPhone
+    ? new Set(customers.filter((x) => digitsOnly(x.phone) === myPhone).map((x) => x.id))
+    : new Set([id]);
+  const os = orders
+    .filter((o) => o && o.cid && siblingIds.has(o.cid))
+    .sort((a, b) => (a.placed < b.placed ? 1 : -1));
+  const cr = returns.filter((r) => siblingIds.has(r.cid));
   openDrawer(`<div class="d-head"><span class="avatar ${avc(c.name)}" style="width:48px;height:48px;font-size:15px">${esc(initials(c.name))}</span><div class="grow"><h2 class="d-title" id="dTitle">${esc(c.name)}</h2><div style="display:flex;gap:8px;align-items:center;margin-top:6px">${seg(c.segment)}<span class="small muted">Customer since ${esc(fmtD(c.since))}, came from ${esc(c.source)}</span></div></div><button type="button" class="btn btn-ghost btn-icon" data-act="closeDrawer" aria-label="Close">${icon('x', 18)}</button></div>
     <div class="d-body">
       <div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:20px"><div class="kpi"><div class="kpi-label">Total spend</div><div class="kpi-val" style="font-size:1.25rem">${inr(c.ltv)}</div></div><div class="kpi"><div class="kpi-label">Orders</div><div class="kpi-val" style="font-size:1.25rem">${c.orderCount}</div></div><div class="kpi"><div class="kpi-label">Last purchase</div><div class="kpi-val" style="font-size:1.25rem">${c.lastOrder ? esc(dmF.format(new Date(c.lastOrder))) : '—'}</div></div></div>

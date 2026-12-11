@@ -310,15 +310,79 @@ const refill = (arr, items) => { arr.length = 0; arr.push(...items); };
 /* Customer rollups that used to be done server-side are recomputed here
    after settings/CRM thresholds change. */
 export function computeCRM() {
+  // Build a cid → orders[] index from the live `orders` collection, then
+  // read from it per customer. Replaces the earlier `c.orders` lookup,
+  // which only contained order ids that the backend had explicitly
+  // written back onto the Customer document — in-store POS sales (via
+  // saveManualOrder → POST /orders) don't update that array server-side,
+  // so after a page refresh every POS buyer showed 0 orders / ₹0 spent
+  // / "Never" on the Customers list even though the orders existed.
+  // Deriving from the orders collection makes every channel count the
+  // same way (storefront, Walk-in, Phone, WhatsApp, Instagram, Manual),
+  // and keeps the Customer doc's own array only as a secondary hint.
+  const ordersByCid = new Map();
+  for (const o of orders) {
+    if (!o || !o.cid) continue;
+    if (!ordersByCid.has(o.cid)) ordersByCid.set(o.cid, []);
+    ordersByCid.get(o.cid).push(o);
+  }
+  // Dedupe-by-phone rollup: the POS flow can create a second customer
+  // record on the same phone when staff clicks "add new customer"
+  // without realising the shopper is already in the system. Until the
+  // duplicates are cleaned up manually, pool every record's orders so
+  // ALL siblings show the same (correct) count / LTV / last-purchase
+  // date — otherwise the newer empty row shows "0 orders / Never" and
+  // the older row keeps the history, which is what the user flagged
+  // (Supraja · 9490083887 appearing twice, once "No orders" and once
+  // "New · ₹6,782"). Phone is normalised to digits-only so spacing /
+  // country-code variants still match. Records with no phone are not
+  // pooled with anything (that would merge every anonymous walk-in).
+  const digitsOnly = (s) => String(s || '').replace(/\D/g, '');
+  const cidsByPhone = new Map();
+  for (const c of customers) {
+    const d = digitsOnly(c.phone);
+    if (!d) continue;
+    if (!cidsByPhone.has(d)) cidsByPhone.set(d, []);
+    cidsByPhone.get(d).push(c.id);
+  }
+  const phoneByCid = new Map();
+  for (const [phone, cids] of cidsByPhone) {
+    if (cids.length < 2) continue;
+    for (const cid of cids) phoneByCid.set(cid, phone);
+  }
+  // Channel classifier mirrors isWebsiteOrder in pages.js — duplicated
+  // here to avoid pulling pages.js (which imports from data.js) and
+  // creating a circular module. Keep the rule in sync if either moves.
+  const isWeb = (o) => String(o?.source || '').toLowerCase() === 'storefront';
   customers.forEach((c) => {
     // LTV / order count / last order use the same "money received" rule as the dashboard:
     // only orders with payment.status Paid or COD collected count. See `paid` above (LOGIC-01).
-    const os = (c.orders || []).map((id) => ORD[id]).filter((o) => o && paid(o)).sort((a, b) => (a.placed < b.placed ? 1 : -1));
+    // If this record shares a phone with other customer rows (see the
+    // phone dedupe map above), pool every sibling's orders so each row
+    // reports the full history. Non-duplicate records keep the plain
+    // cid-only lookup.
+    const phone = phoneByCid.get(c.id);
+    const derived = phone
+      ? (cidsByPhone.get(phone) || []).flatMap((cid) => ordersByCid.get(cid) || [])
+      : (ordersByCid.get(c.id) || []);
+    // Keep a safety net for the legacy path: if the live orders slice
+    // hasn't loaded yet but the customer doc carries ids, still roll up
+    // what we can so the Customers list isn't blank on first paint.
+    const legacy = derived.length ? [] : (c.orders || []).map((id) => ORD[id]).filter(Boolean);
+    const os = [...derived, ...legacy]
+      .filter((o) => o && paid(o))
+      .sort((a, b) => (a.placed < b.placed ? 1 : -1));
     c.ltv = os.reduce((a, o) => a + o.total, 0);
     c.orderCount = os.length;
     c.lastOrder = os[0]?.placed || null;
     c.weaves = [...new Set(os.flatMap((o) => o.items.map((it) => PROD[it.pid]?.weave).filter(Boolean)))];
     c.occasions = [...new Set(os.flatMap((o) => o.items.map((it) => PROD[it.pid]?.occasion).filter(Boolean)))];
+    // Channel split for the Customers page tabs. A shopper who's bought
+    // through both channels appears on both tabs. "No orders" customers
+    // show up on the In-store tab by default, since those records are
+    // almost always staff-created walk-in entries from the POS drawer.
+    c.hasWebsiteOrder = os.some(isWeb);
+    c.hasStoreOrder = os.some((o) => !isWeb(o));
     const dormant = c.lastOrder && daysFrom(c.lastOrder) < -CRM.dormantDays;
     c.segment = !c.orderCount ? 'No orders' : dormant ? 'Dormant' : c.ltv >= CRM.vip ? 'VIP' : c.orderCount >= CRM.repeatOrders ? 'Repeat' : 'New';
   });
@@ -427,7 +491,17 @@ function makeEnsurer(name, fetchFn, applyFn) {
   return { ensure, invalidate, isLoaded };
 }
 
-const _orders = makeEnsurer('orders', () => api.orders.list(), (d) => { refill(orders, d.map(norm)); rebuildIndexes(); });
+const _orders = makeEnsurer('orders', () => api.orders.list(), (d) => {
+  refill(orders, d.map(norm));
+  rebuildIndexes();
+  // computeCRM now derives each customer's order history from the live
+  // orders collection (so in-store POS sales count too), which means
+  // customers loaded first — with an empty orders slice — would show 0
+  // orders until they stumble into another trigger. Re-running here
+  // whenever the orders slice resolves keeps the Customers page honest
+  // without waiting for the next CRM threshold edit.
+  if (customers.length) computeCRM();
+});
 const _products = makeEnsurer('products', () => api.products.list(), (d) => { refill(products, d.map(norm)); rebuildIndexes(); });
 const _customers = makeEnsurer('customers', () => api.customers.list(), (d) => { refill(customers, d.map((c) => ({ ...norm(c) }))); rebuildIndexes(); computeCRM(); buildInsights(); });
 const _pieces = makeEnsurer('pieces', () => api.pieces.list(), (d) => { refill(pieces, d.map((u) => ({ ...norm(u), code: u._id }))); rebuildIndexes(); });
@@ -460,7 +534,13 @@ const SLICES_BY_PAGE = {
   products:  ['products', 'pieces'],
   inventory: ['products', 'pieces'],
   barcodes:  ['products', 'pieces'],
-  customers: ['customers', 'orders'],
+  // `products` is in the slice list even though the Customers list
+  // doesn't render product cards directly — the customer drawer opens
+  // the attached order drawer, and that drawer reads PROD[pid] to show
+  // weave / name / HSN on each item row. Without products loaded, every
+  // order opened from the CRM mis-rendered as "Product no longer in
+  // catalogue" even when the product is live.
+  customers: ['customers', 'orders', 'products'],
   reviews:   ['reviews', 'products', 'customers'],
   coupons:   ['coupons'],
   journal:   ['journal'],
@@ -577,7 +657,7 @@ export async function refresh(resource) {
     categories: () => api.categories.list().then((d) => { refill(categories, d.map(norm)); rebuildIndexes(); }),
     products:   () => api.products.list().then((d)   => { refill(products, d.map(norm));   rebuildIndexes(); }),
     customers:  () => api.customers.list().then((d)  => { refill(customers, d.map(norm));  rebuildIndexes(); computeCRM(); }),
-    orders:     () => api.orders.list().then((d)     => { refill(orders, d.map(norm));     rebuildIndexes(); }),
+    orders:     () => api.orders.list().then((d)     => { refill(orders, d.map(norm));     rebuildIndexes(); if (customers.length) computeCRM(); }),
     returns:    () => api.returns.list().then((d)    => { refill(returns, d.map(norm)); }),
     shipping:   () => api.shipping.list().then((d)   => { refill(shipLog, d.map(norm)); }),
     coupons:    () => api.coupons.list().then((d)    => { refill(coupons, d.map((c) => ({ ...norm(c), code: c._id }))); }),

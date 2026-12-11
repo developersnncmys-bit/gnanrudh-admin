@@ -1232,27 +1232,48 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         const city = String(d.newCustomer?.city || '').trim();
         if (!name) return fail('Enter the customer name.');
         if (phone && !/^\d{10}$/.test(phone)) return fail('Phone must be 10 digits, or leave it blank.');
-        // Stable, readable id: `W<timestamp-suffix>` ("W" for walk-in).
-        // Avoids collision with the storefront's CUST-ids and makes the
-        // manual-entry origin obvious in the CRM.
-        const newCid = `W${Date.now().toString().slice(-8)}`;
-        const newCust = {
-          _id: newCid,
-          name,
-          phone,
-          city,
-          source: d.source || 'Manual entry',
-          since: new Date().toISOString().slice(0, 10),
-        };
-        try {
-          const saved = await api.customers.create(newCust);
-          const row = { ...saved, id: saved._id || newCid, orders: [] };
-          customers.push(row);
-          CUST[row.id] = row;
-          d.cid = row.id;
+        // Dedupe-by-phone: if the admin typed a name + phone for what they
+        // think is a new customer but we already have a record on that
+        // phone, reuse it instead of creating a second row. This is the
+        // #1 source of duplicate customer records in the Customers list
+        // (e.g. "Supraja · 9490083887" showing twice — once with orders,
+        // once empty — because the POS drawer created a new row each
+        // time the shopper walked in). Phone is normalised to digits-
+        // only so spacing / country-code typos still match. Name and
+        // city on the existing record are left alone; the admin can
+        // correct them from the customer drawer if needed.
+        const digitsOnly = (s) => String(s || '').replace(/\D/g, '');
+        const typedDigits = digitsOnly(phone);
+        const existing = typedDigits
+          ? customers.find((x) => digitsOnly(x.phone) === typedDigits)
+          : null;
+        if (existing) {
+          d.cid = existing.id;
           d.useNewCustomer = false;
-        } catch (e) {
-          return fail(`Could not create customer: ${e.message}`);
+          toast(`Matched existing customer “${existing.name}” on phone ${existing.phone}. Sale is attached to that record.`);
+        } else {
+          // Stable, readable id: `W<timestamp-suffix>` ("W" for walk-in).
+          // Avoids collision with the storefront's CUST-ids and makes the
+          // manual-entry origin obvious in the CRM.
+          const newCid = `W${Date.now().toString().slice(-8)}`;
+          const newCust = {
+            _id: newCid,
+            name,
+            phone,
+            city,
+            source: d.source || 'Manual entry',
+            since: new Date().toISOString().slice(0, 10),
+          };
+          try {
+            const saved = await api.customers.create(newCust);
+            const row = { ...saved, id: saved._id || newCid, orders: [] };
+            customers.push(row);
+            CUST[row.id] = row;
+            d.cid = row.id;
+            d.useNewCustomer = false;
+          } catch (e) {
+            return fail(`Could not create customer: ${e.message}`);
+          }
         }
       }
       if (!d.cid || !CUST[d.cid]) return fail('Pick a customer first.');
