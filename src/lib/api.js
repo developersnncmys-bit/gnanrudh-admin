@@ -344,6 +344,12 @@ export const api = {
   orders: {
     list: () => list('/orders'),
     get: (id) => get(`/orders/${id}`),
+    // Atomic next-id allocator (server-side counter). The admin calls
+    // this up-front so POS pre-reservation and the subsequent POST
+    // /orders use the same id; previously the id was computed from the
+    // local orders cache, which raced under concurrent creates and
+    // produced duplicate _id errors.
+    nextId: () => post('/orders/next-id'),
     create: (doc) => post('/orders', doc),
     update: (id, p) => patch(`/orders/${id}`, p),
     generateInvoice: (id) => post(`/orders/${id}/invoice`),

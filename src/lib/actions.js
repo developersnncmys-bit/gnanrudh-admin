@@ -1231,7 +1231,11 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         const phone = String(d.newCustomer?.phone || '').trim();
         const city = String(d.newCustomer?.city || '').trim();
         if (!name) return fail('Enter the customer name.');
-        if (phone && !/^\d{10}$/.test(phone)) return fail('Phone must be 10 digits, or leave it blank.');
+        // Matches backend optMobileValidator (MOBILE_IN_RE = /^[6-9][0-9]{9}$/).
+        // Admin used to accept any 10 digits, so staff could type a landline
+        // or a 0-prefixed number, pass the drawer validation, then hit a
+        // confusing Mongoose rejection from /customers on save.
+        if (phone && !/^[6-9]\d{9}$/.test(phone)) return fail('Phone must be a 10-digit Indian mobile starting with 6, 7, 8 or 9, or leave it blank.');
         // Dedupe-by-phone: if the admin typed a name + phone for what they
         // think is a new customer but we already have a record on that
         // phone, reuse it instead of creating a second row. This is the
@@ -1293,7 +1297,11 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       // GSTIN is optional, but if provided it must match the Indian 15-char
       // format so the invoice doesn't print garbage under "Billed to".
       const gstin = String(d.billingGstin || '').trim().toUpperCase();
-      if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}$/.test(gstin)) {
+      // Matches backend GSTIN_RE: 2 state digits, 5 entity letters, 4 PAN
+      // digits, 1 PAN letter, 1 entity-code (1-9 or A-Z), 'Z' check-letter,
+      // 1 final check-digit. The admin regex used to accept any 3 trailing
+      // alphanumerics, so malformed GSTINs would print on invoices.
+      if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) {
         return fail('GSTIN must be 15 characters in the Indian format (e.g. 29ABCDE1234F1Z5), or leave it blank.');
       }
       d.billingGstin = gstin;
@@ -1329,11 +1337,20 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
       const slab = `${Math.ceil(weight / 500) * 0.5} kg`;
       const rate = 60 + Math.ceil(weight / 500) * 38;
 
-      const nextNum = orders.reduce((m, o) => {
-        const n = Number(String(o.id).replace(/\D/g, ''));
-        return Number.isFinite(n) && n > m ? n : m;
-      }, 10400) + 1;
-      const id = `GR${nextNum}`;
+      // Server-allocated order id (atomic MongoDB counter). Replaces the
+      // previous client-side max-of-local-cache + 1 computation, which
+      // raced under concurrent till + storefront traffic and produced
+      // E11000 duplicate _id errors when two sessions landed on the
+      // same number. Any failure here aborts the save BEFORE we touch
+      // piece reservations so no stock gets locked to a ghost id.
+      let id;
+      try {
+        const resp = await api.orders.nextId();
+        id = resp?.id;
+        if (!id) throw new Error('Server did not return an order id.');
+      } catch (e) {
+        return fail(`Could not allocate an order number: ${e.message}`);
+      }
 
       const placed = new Date();
       const promisedIso = new Date(placed.getTime() + 2 * 864e5).toISOString().slice(0, 10);
@@ -1403,19 +1420,34 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         //   - writes a "Delivered in-store (Walk-in)" shipping log entry
         //     so the handover is visible on the Shipping page alongside
         //     the storefront courier events.
+        //
+        // Runs for every order the drawer marks Delivered — not just POS
+        // barcode scans. Non-POS walk-ins (phone, WhatsApp, Instagram,
+        // Manual entry) used to skip this branch, which left the backend
+        // reservation stuck as `Reserved` against a `Delivered` order
+        // forever and silently drifted the Inventory page's Reserved
+        // count. The ship endpoint is idempotent on already-Sold pieces,
+        // so re-entering here is safe.
         let piecesMsg = '';
-        if (posPieceCodes.length) {
+        if (d.status === 'Delivered') {
           try {
             await api.orders.ship(row.id);
-            posPieceCodes.forEach((code) => {
-              const u = PIECE[code];
-              if (u) { u.status = 'Sold'; u.oid = row.id; }
-            });
-            piecesMsg = ` ${plural(posPieceCodes.length, 'piece')} marked sold.`;
+            // POS flow knows the exact scanned piece codes, so patch the
+            // local cache up-front for instant Inventory feedback. Non-POS
+            // walk-ins don't — the backend chose which piece of the
+            // variant to reserve — so we rely on the refresh below to
+            // pull the authoritative Sold state.
+            if (posPieceCodes.length) {
+              posPieceCodes.forEach((code) => {
+                const u = PIECE[code];
+                if (u) { u.status = 'Sold'; u.oid = row.id; }
+              });
+              piecesMsg = ` ${plural(posPieceCodes.length, 'piece')} marked sold.`;
+            }
             refresh('pieces').catch(() => { /* already toasted by refresh */ });
             refresh('shipping').catch(() => { /* already toasted by refresh */ });
           } catch (shipErr) {
-            piecesMsg = ` Order saved, but handover log failed: ${shipErr.message}. Reconcile from Barcodes.`;
+            piecesMsg = ` Order saved, but piece status didn't move to Sold: ${shipErr.message}. Reconcile from Barcodes.`;
           }
         }
         resetDraftO();
