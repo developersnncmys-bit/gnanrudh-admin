@@ -25,15 +25,40 @@ export function labelHTML(u) {
   // the selling price so legacy labels keep rendering unchanged.
   const mrp = Number(p.compareAt) || 0;
   const sell = Number(p.price) || 0;
+  const extra = Number(p.extraDiscount) || 0;
   const hasStrike = mrp > sell;
-  const discountPct = hasStrike ? Math.round(((mrp - sell) / mrp) * 100) : 0;
-  const rowContent = hasStrike
+  const effective = extra > 0 ? Math.round(sell * (1 - extra / 100)) : 0;
+  const pct = (a, b) => { const v = Math.round(((a - b) / a) * 1000) / 10; return v % 1 === 0 ? `${v | 0}` : v.toFixed(1); };
+  const combinedSaving = mrp - effective;
+  const combinedPctRaw = combinedSaving / mrp * 100;
+  const combinedPctRounded = Math.round(combinedPctRaw);
+  const combinedIsClean = Math.abs(mrp * (1 - combinedPctRounded / 100) - effective) < 0.5;
+  const combinedTag = combinedIsClean ? `(${combinedPctRounded}% OFF)` : `(Save ${inr(combinedSaving)})`;
+  const rowContent = hasStrike && extra > 0
+    ? `<div class="mini-name">${esc(p.name || '')}</div>
+       <div class="mini-mrp mini-pricepair">
+         <div class="mini-strike">MRP ${inr(mrp)}</div>
+         <div class="mini-sell-row">
+           <div class="mini-sell">${inr(effective)}</div>
+           <div class="mini-discount">${combinedTag}</div>
+         </div>
+       </div>`
+    : extra > 0
+    ? `<div class="mini-name">${esc(p.name || '')}</div>
+       <div class="mini-mrp mini-pricepair">
+         <div class="mini-strike">${inr(sell)}</div>
+         <div class="mini-sell-row">
+           <div class="mini-sell">${inr(effective)}</div>
+           <div class="mini-discount">(${extra}% OFF)</div>
+         </div>
+       </div>`
+    : hasStrike
     ? `<div class="mini-name">${esc(p.name || '')}</div>
        <div class="mini-mrp mini-pricepair">
          <div class="mini-strike">MRP ${inr(mrp)}</div>
          <div class="mini-sell-row">
            <div class="mini-sell">${inr(sell)}</div>
-           <div class="mini-discount">(${discountPct}% OFF)</div>
+           <div class="mini-discount">(${pct(mrp, sell)}% OFF)</div>
          </div>
        </div>`
     : `<div class="mini-name">${esc(p.name || '')}</div>

@@ -8,7 +8,7 @@ import {
   orders, ORD, jobs, STITCH_STAGES, returns, POLICY, shipLog, COURIERS, coupons,
   reviews, journal, SCENES, PAGES_CMS, SETTINGS, CRM, featured, setFeatured,
   bumpInv, bumpCn, computeCRM, PRICE_RANGES, HERO_SLIDES, HOME_BANNERS,
-  pieces, PIECE, varRef, refresh, ensureMovementsLoaded,
+  pieces, PIECE, varRef, piecesOf, refresh, ensureMovementsLoaded,
   team, ensureTeamLoaded, refreshTeam,
   sessions, ensureSessionsLoaded, refreshSessions,
   inDays, paid,
@@ -3328,6 +3328,34 @@ export function buildActions({ rerender, renderPage, renderNav, navigate, routeR
         mergePieceAndBumpStock(u, 'Written off');
         toast(`${code} written off.`); closeDrawer(); renderPage(); renderNav();
       } catch (err) { toast(`Failed to write off: ${err.message}`); }
+    },
+
+    reduceStock: async (el) => {
+      const vid = el.dataset.vid;
+      const vname = el.dataset.vname || 'this variant';
+      const inStock = piecesOf(vid, 'In stock');
+      const max = inStock.length;
+      if (max === 0) return toast(`No pieces currently in stock for ${vname}.`);
+      const qtyOptions = Array.from({ length: max }, (_, i) => [String(i + 1), `${i + 1} piece${i + 1 !== 1 ? 's' : ''}`]);
+      const vals = await ask({
+        title: `Reduce stock — ${vname}`,
+        text: `${max} piece${max !== 1 ? 's' : ''} currently in stock. Removed pieces are written off and the movement is logged.`,
+        ok: 'Reduce stock',
+        danger: true,
+        fields: [
+          { id: 'qty', label: 'How many to remove', type: 'select', options: qtyOptions, value: '1' },
+          { id: 'reason', label: 'Reason', type: 'select', options: ['Given free', 'BOGO — Buy 1 Get 1', 'Damaged', 'Lost', 'Display / sample', 'Other'], value: 'Given free' },
+        ],
+      });
+      if (!vals) return;
+      const qty = Number(vals.qty);
+      const toRemove = inStock.slice(0, qty);
+      try {
+        const results = await Promise.all(toRemove.map((u) => api.pieces.move(u.id || u.code, { to: 'Written off', note: vals.reason })));
+        results.forEach((u) => mergePieceAndBumpStock(u, 'Written off'));
+        toast(`${qty} piece${qty !== 1 ? 's' : ''} removed from stock.`);
+        readProductForm(); productDrawer('__redraw'); renderPage(); renderNav();
+      } catch (err) { toast(`Failed to reduce stock: ${err.message}`); }
     },
 
     /* ---------- Packing ---------- */

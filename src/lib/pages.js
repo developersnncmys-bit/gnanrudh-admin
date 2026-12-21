@@ -359,7 +359,11 @@ PAGES.products = () => `<div class="page-head"><div><h1 class="h1">Products</h1>
         return `<span style="display:inline-flex;gap:4px">${live.map(({ v, n }) => `<span title="${esc(v.colour)}${v.size ? `, ${v.size}` : ''}: ${n} in stock" style="position:relative;display:inline-block">${swv(v, p)}</span>`).join('')}</span><span class="sub ${soldOut ? 't-warn' : ''}">${total} in stock${soldOut ? `, ${soldOut} sold out` : ''}</span>`;
       } },
       { key: 'blouse', label: 'Blouse piece', render: (p) => (CAT[p.cat]?.saree ? (p.blousePiece ? 'Included<span class="sub">Stitching offered</span>' : '<span class="faint">Not included</span>') : '<span class="faint">—</span>') },
-      { key: 'price', label: 'Price', sort: true, align: 'r', render: (p) => `<span class="strong">${inrPrecise(p.price)}</span>${p.compareAt ? `<span class="sub"><s>${inrPrecise(p.compareAt)}</s></span>` : ''}` },
+      { key: 'price', label: 'Price', sort: true, align: 'r', render: (p) => {
+        const extra = Number(p.extraDiscount) || 0;
+        const effective = extra > 0 ? Math.round(Number(p.price) * (1 - extra / 100)) : null;
+        return `<span class="strong">${inrPrecise(p.price)}</span>${p.compareAt ? `<span class="sub"><s>${inrPrecise(p.compareAt)}</s></span>` : ''}${effective ? `<span class="sub t-warn">+${extra}% off → ${inrPrecise(effective)}</span>` : ''}`;
+      } },
       { key: 'rating', label: 'Reviews', sort: (p) => Number(p.rating), render: (p) => (p.reviews ? `★ ${p.rating}<span class="sub">${plural(p.reviews, 'review')}</span>` : '<span class="faint">None yet</span>') },
       {
         key: 'created',
@@ -1503,12 +1507,13 @@ const inventoryRows = () => products.filter((p) => p.status !== 'Hidden').flatMa
   const inStock = ps.filter((u) => u.status === 'In stock').length;
   const reserved = ps.filter((u) => ['Reserved', 'Packed'].includes(u.status)).length;
   const sold30 = ps.filter((u) => ['Sold', 'Shipped'].includes(u.status) && daysFrom(u.at) >= -30).length;
+  const writtenOff = ps.filter((u) => u.status === 'Written off').length;
   const value = inStock * (Number(p.price) || 0);
   const health = inStock === 0 ? 'out' : inStock <= LOW_STOCK ? 'low' : 'ok';
   // listView uses `r.id` to build data-open="product:<id>" on the row. The
   // product drawer only knows how to open a product id — not a variant id — so
   // use the product id here. The variant stays on `r.v` for the columns.
-  return { id: p.id, p, v, inStock, reserved, sold30, value, health };
+  return { id: p.id, p, v, inStock, reserved, sold30, writtenOff, value, health };
 }));
 
 PAGES.inventory = () => {
@@ -1577,6 +1582,7 @@ PAGES.inventory = () => {
         { key: 'inStock', label: 'In stock', sort: true, align: 'r', render: (r) => (r.inStock ? `<span class="strong">${nf.format(r.inStock)}</span>` : '<span class="t-bad strong">0</span>') },
         { key: 'reserved', label: 'Reserved', sort: true, align: 'r', render: (r) => (r.reserved ? nf.format(r.reserved) : '<span class="faint">—</span>') },
         { key: 'sold30', label: 'Sold, 30 days', sort: true, align: 'r', render: (r) => (r.sold30 ? nf.format(r.sold30) : '<span class="faint">—</span>') },
+        { key: 'writtenOff', label: 'Reduced', sort: true, align: 'r', render: (r) => (r.writtenOff ? `<span class="t-warn">${nf.format(r.writtenOff)}</span>` : '<span class="faint">—</span>') },
         { key: 'value', label: 'Stock value', sort: true, align: 'r', render: (r) => (r.inStock ? `<span class="strong">${inr(r.value)}</span><span class="sub">${inr(r.p.price)} each</span>` : '<span class="faint">—</span>') },
         { key: 'health', label: 'Status', sort: true, render: (r) => r.health === 'out' ? pill('Sold out', 'bad', true) : r.health === 'low' ? pill(`Low, ${r.inStock} left`, 'warn', true) : pill('In stock', 'ok', true) },
         { key: 'act', label: '', align: 'r', render: (r) => {

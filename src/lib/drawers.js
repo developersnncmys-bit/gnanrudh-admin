@@ -296,7 +296,9 @@ export function appendPieceToPosDraft(piece) {
   if (draftO.items.some((it) => it.piece === (piece._id || piece.code || piece.id))) {
     return { ok: false, reason: 'This piece is already on the till.' };
   }
-  const price = Number(ref.v.price) || Number(ref.p.price) || 0;
+  const basePrice = Number(ref.v.price) || Number(ref.p.price) || 0;
+  const extra = Number(ref.p.extraDiscount) || 0;
+  const price = extra > 0 ? Math.round(basePrice * (1 - extra / 100)) : basePrice;
   draftO.items.push({
     pid: ref.p.id,
     vid: ref.v.id,
@@ -400,7 +402,7 @@ function recalcOrderTotals() {
   set('no-mrp', inr(mrp));
   set('no-sub', inr(sub));
   set('no-mrpdisc', `− ${inr(mrpDiscount)}`);
-  set('no-disc', `− ${inr(discount)}`);
+  set('no-disc', `− ${inrPrecise(discount)}`);
   set('no-total', inrPrecise(total));
   // MRP and its implicit discount collapse when the two prices match —
   // keeps the ladder tight for products that don't carry a compare-at.
@@ -412,7 +414,7 @@ function recalcOrderTotals() {
   // percentage before clicking Create order.
   const raw = Math.max(0, Number(d.discount) || 0);
   const hint = d.discountMode === 'percent'
-    ? (sub > 0 ? `${raw}% of ${inr(sub)} = − ${inr(discount)}` : 'Enter items first; the percentage applies to the subtotal.')
+    ? (sub > 0 ? `${raw}% of ${inr(sub)} = − ${inrPrecise(discount)}` : 'Enter items first; the percentage applies to the subtotal.')
     : 'Flat rupee discount on the selling price.';
   set('no-disc-hint', hint);
 }
@@ -760,7 +762,8 @@ export function newOrderDrawer(mode) {
       const p = PROD[el.value];
       d.items[i].pid = el.value;
       d.items[i].vid = p?.variants[0]?.id || '';
-      d.items[i].price = p?.price ?? d.items[i].price ?? 0;
+      const _extra = Number(p?.extraDiscount) || 0;
+      d.items[i].price = _extra > 0 ? Math.round((p?.price ?? 0) * (1 - _extra / 100)) : (p?.price ?? d.items[i].price ?? 0);
       newOrderDrawer('__redraw');
     };
   });
@@ -879,7 +882,7 @@ export function readProductForm() {
   // `weave` is no longer a form input — it's kept in sync with the chosen
   // category's name by the pf-cat change handler (see App.jsx) so Category
   // IS the Weave. Reads of pf-weave are deliberately omitted.
-  set('name', 'pf-name'); set('price', 'pf-price', (v) => (v === '' ? '' : Number(v.replace(/[^\d.]/g, '')))); set('compareAt', 'pf-compare', (v) => (v === '' ? null : Number(v.replace(/[^\d.]/g, ''))));
+  set('name', 'pf-name'); set('price', 'pf-price', (v) => (v === '' ? '' : Number(v.replace(/[^\d.]/g, '')))); set('compareAt', 'pf-compare', (v) => (v === '' ? null : Number(v.replace(/[^\d.]/g, '')))); set('extraDiscount', 'pf-extra-discount', (v) => Number(v) || 0);
   set('status', 'pf-status'); set('zari', 'pf-zari'); set('blousePiece', 'pf-blouse', (v) => v === 'yes');
   // CAT-04: collect checked occasions. p.occasion (legacy string) mirrors occasions[0].
   const occs = [...document.querySelectorAll('[name="pf-occ"]:checked')].map((el) => el.value);
@@ -961,6 +964,7 @@ export function productDrawer(id) {
         ${f('Category', 'pf-cat', sel('pf-cat', categories.map((x) => [x.id, x.name]), p.cat), 'Category is also the weave — product.weave is saved as the category name.')}
         ${f('Status', 'pf-status', sel('pf-status', [['Active', 'Live'], 'Draft', 'Hidden'], p.status))}
         ${f('Price, ₹, incl. GST', 'pf-price', inp('pf-price', p.price, '', true))}${f('Compare-at price, ₹', 'pf-compare', inp('pf-compare', p.compareAt || '', 'Optional'))}
+        ${f('Extra discount, %', 'pf-extra-discount', `<input class="ctl" id="pf-extra-discount" type="number" min="0" max="100" step="1" value="${esc(String(p.extraDiscount || ''))}" placeholder="0">`, 'Applied on top of the selling price when added to POS or admin orders.')}
         ${(() => {
           // CAT-04: at least one occasion must be picked. Multi-select checkbox group.
           // Top-level occasions are rendered as cards with their sub-categories
@@ -1074,7 +1078,7 @@ export function productDrawer(id) {
           const liveStock = piecesOf(v.id, 'In stock').length;
           return `<div class="d-sec"><h3>Stock</h3>
             <p class="small muted" style="margin:-2px 0 10px">This product has no colour variants — stock is held against the product itself. Click <b>Add colour</b> to split it into colour variants instead.</p>
-            <div class="setrow"><span><b>In stock</b><span>${esc(v.sku || 'Assigned on save')}</span></span><span class="strong" style="margin-right:12px">${nf.format(liveStock)}</span><button type="button" class="btn btn-sec btn-sm" data-act="receiveStock" data-i="0">Receive stock</button></div>
+            <div class="setrow"><span><b>In stock</b><span>${esc(v.sku || 'Assigned on save')}</span></span><span class="strong" style="margin-right:12px">${nf.format(liveStock)}</span><button type="button" class="btn btn-sec btn-sm" data-act="receiveStock" data-i="0">Receive stock</button>${liveStock > 0 ? `<button type="button" class="btn btn-sec btn-sm" data-act="reduceStock" data-vid="${v.id}" data-vname="this product">Reduce stock</button>` : ''}</div>
             <div style="margin-top:10px"><button type="button" class="btn btn-ghost btn-sm" data-act="addVariant">${icon('plus', 14)}Add colour variant</button></div>
           </div>`;
         }
@@ -1103,7 +1107,7 @@ export function productDrawer(id) {
               <input type="file" id="pf-vimg-${i}" accept="image/*" multiple hidden data-vimg-i="${i}">
             </div>
           </td></tr>`;
-          return `<tr><td style="padding-left:0"><span class="who">${swv(v, p)}<span>${esc(v.colour)}</span></span></td>${c.sized ? `<td>${esc(v.size || '—')}</td>` : ''}<td class="muted">${esc(v.sku || 'Assigned on save')}</td><td class="r">${stockCell}</td><td class="r" style="padding-right:0"><button type="button" class="btn btn-sec btn-sm" data-act="receiveStock" data-i="${i}" title="${v.sku ? 'Receive stock for ' + esc(v.colour) : 'Saves the product first, then opens the receive dialog'}">Receive stock</button>${p.variants.length > 1 ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="removeVariant" data-i="${i}" aria-label="Remove ${esc(v.colour)}">${icon('x', 14)}</button>` : ''}</td></tr>${imagesRow}`;
+          return `<tr><td style="padding-left:0"><span class="who">${swv(v, p)}<span>${esc(v.colour)}</span></span></td>${c.sized ? `<td>${esc(v.size || '—')}</td>` : ''}<td class="muted">${esc(v.sku || 'Assigned on save')}</td><td class="r">${stockCell}</td><td class="r" style="padding-right:0"><button type="button" class="btn btn-sec btn-sm" data-act="receiveStock" data-i="${i}" title="${v.sku ? 'Receive stock for ' + esc(v.colour) : 'Saves the product first, then opens the receive dialog'}">Receive stock</button>${liveStock > 0 ? `<button type="button" class="btn btn-sec btn-sm" data-act="reduceStock" data-vid="${v.id}" data-vname="${esc(v.colour)}">Reduce</button>` : ''}${p.variants.length > 1 ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="removeVariant" data-i="${i}" aria-label="Remove ${esc(v.colour)}">${icon('x', 14)}</button>` : ''}</td></tr>${imagesRow}`;
         }).join('')}</tbody></table></div>`;
       })()}
       ${c.saree ? `<div class="d-sec"><h3>Craft &amp; material</h3><div class="form-grid">
@@ -1394,6 +1398,7 @@ export function pieceDrawer(code) {
     // blank. Same rule as the thermal piece-label.
     ['MRP', (p?.compareAt && Number(p.compareAt) > Number(p.price || 0)) ? inr(p.compareAt) : (p?.price != null ? inr(p.price) : null)],
     ['Selling price', (p?.compareAt && Number(p.compareAt) > Number(p.price || 0) && p.price != null) ? inr(p.price) : null],
+    ['Extra discount', (() => { const ex = Number(p?.extraDiscount) || 0; if (!ex || p?.price == null) return null; return `${ex}% off → ${inr(Math.round(Number(p.price) * (1 - ex / 100)))}`; })()],
     ['Received', fmtD(u.received)],
   ].filter(([, x]) => x && x !== '—');
 

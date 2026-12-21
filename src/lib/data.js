@@ -224,34 +224,14 @@ export const queue = () => ({
     return products.filter((p) => p.status === 'Active' && p.variants.some((v) => (inStockByVid[v.id] || 0) === 0)).length;
   })(),
   ready: orders.filter((o) => o.status === 'Label generated').length,
-  // Total units currently in stock across the LIVE catalogue (Hidden
-  // products are excluded, matching how the Inventory page's "Units in
-  // stock" KPI tile aggregates — see inventoryRows() which filters to
-  // p.status !== 'Hidden'). Earlier version counted every piece in the
-  // collection, including ones attached to archived products, which
-  // drifted the sidebar badge away from the Inventory tile by whatever
-  // stock an admin had archived.
-  //
-  // Implementation: one O(products) pass collects the set of visible vids
-  // (and, as a fallback path when pieces hasn't hydrated, also sums the
-  // denormalised v.stock on those products). Then one O(pieces) pass
-  // counts only pieces whose vid is in that visible set.
+  // Total units in stock — uses stockOf() so this always matches the
+  // Inventory page's "Units in stock" KPI exactly (same piecesOf calls,
+  // same Hidden filter). Falls back to the stale v.stock sum when pieces
+  // haven't loaded yet, same as before.
   inStock: (() => {
-    const visibleVids = new Set();
-    let fallbackTotal = 0;
-    for (const p of products) {
-      if (p.status === 'Hidden') continue;
-      for (const v of p.variants) {
-        visibleVids.add(v.id);
-        fallbackTotal += Number(v.stock) || 0;
-      }
-    }
-    if (!pieces.length) return fallbackTotal;
-    let n = 0;
-    for (const u of pieces) {
-      if (u.status === 'In stock' && visibleVids.has(u.vid)) n += 1;
-    }
-    return n;
+    const visible = products.filter((p) => p.status !== 'Hidden');
+    if (!pieces.length) return visible.reduce((a, p) => a + p.variants.reduce((b, v) => b + (Number(v.stock) || 0), 0), 0);
+    return visible.reduce((a, p) => a + stockOf(p), 0);
   })(),
 });
 
