@@ -26,12 +26,18 @@ export function labelHTML(u) {
   const mrp = Number(p.compareAt) || 0;
   const sell = Number(p.price) || 0;
   const hasStrike = mrp > sell;
-  const priceBlock = hasStrike
-    ? `<div class="mini-mrp mini-pricepair">
+  const discountPct = hasStrike ? Math.round(((mrp - sell) / mrp) * 100) : 0;
+  const rowContent = hasStrike
+    ? `<div class="mini-name">${esc(p.name || '')}</div>
+       <div class="mini-mrp mini-pricepair">
          <div class="mini-strike">MRP ${inr(mrp)}</div>
-         <div class="mini-sell">${inr(sell)}</div>
+         <div class="mini-sell-row">
+           <div class="mini-sell">${inr(sell)}</div>
+           <div class="mini-discount">(${discountPct}% OFF)</div>
+         </div>
        </div>`
-    : `<div class="mini-mrp">MRP ${inr(sell)}</div>`;
+    : `<div class="mini-name">${esc(p.name || '')}</div>
+       <div class="mini-mrp">MRP ${inr(sell)}</div>`;
 
   return `
     <div class="plabel mini-label">
@@ -40,8 +46,7 @@ export function labelHTML(u) {
       </div>
 
       <div class="mini-row">
-        <div class="mini-name">${esc(p.name || '')}</div>
-        ${priceBlock}
+        ${rowContent}
       </div>
 
       <div class="mini-bc">${code128(code, 22)}</div>

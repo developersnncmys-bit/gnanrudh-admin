@@ -906,9 +906,21 @@ table.heat { width: 100%; min-width: 640px; border-collapse: separate; border-sp
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
+.mini-sell-row {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+}
 .mini-sell {
   font-size: 13px;
   font-weight: 700;
+}
+.mini-discount {
+  font-size: 7px;
+  font-weight: 700;
+  color: #000;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
 }
 
 .mini-bc {
