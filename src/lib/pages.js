@@ -229,7 +229,7 @@ PAGES.orders = () => `<div class="page-head"><div><h1 class="h1">Orders</h1><p c
       { key: 'pay', label: 'Payment', sort: (o) => o.payment?.status, render: (o) => `${pill(o.payment?.status || '—', PAY_TONE[o.payment?.status])}<span class="sub">${esc(o.payment?.method || '—')}</span>` },
       { key: 'total', label: 'Total', sort: (o) => effectiveTotal(o), align: 'r', render: (o) => `<span class="strong">${inrPrecise(effectiveTotal(o))}</span>${o.coupon ? `<span class="sub">${esc(o.coupon)}</span>` : ''}` },
       { key: 'ship', label: 'Shipment', render: (o) => (o.ship?.awb ? `${esc(o.ship.courier)}<span class="sub">${o.ship.awb}</span>` : '<span class="faint">—</span>') },
-      { key: 'status', label: 'Status', sort: true, render: (o) => `${pill(o.status, ORDER_TONE[o.status], true)}${o.ndr ? `<span class="sub t-bad">${esc(o.ndr)}</span>` : ''}` },
+      { key: 'status', label: 'Status', sort: true, render: (o) => { const ndrMsg = (() => { try { const n = JSON.parse(o.ndr); if (n.reason === 'stock-shortage') return `Stock shortage – ${n.details?.length ?? '?'} item${(n.details?.length ?? 0) === 1 ? '' : 's'}`; if (n.reason === 'server-error') return `Server error`; return n.reason || 'Error'; } catch { return o.ndr; } })(); return `${pill(o.status, ORDER_TONE[o.status], true)}${o.ndr ? `<span class="sub t-bad">${esc(ndrMsg)}</span>` : ''}`; } },
     ],
     });
   })()}`;
